@@ -11,7 +11,7 @@ const DEFAULTS = {
   cleanOriginal: true,
   autoOpen: true,
   resolverUrl: "https://obsidian-scrap-vfm3.vercel.app/api/resolve",
-  otherFolder: "Inbox",
+  otherFolder: "00 Inbox",
   articleFolders: ["61 News Scrap/0 ITAD 및 환경", "61 News Scrap/1 정치 경제 사회", "61 News Scrap/2 과학 기술", "61 News Scrap/3 건강", "61 News Scrap/8 스포츠 예능", "61 News Scrap/9 기타"],
   youtubeFolders: ["45 Youtube Clipping/0 How to", "45 Youtube Clipping/1 Need to Study", "45 Youtube Clipping/2 Fun and Joy", "45 Youtube Clipping/3 Useful Info"],
 };
@@ -19,6 +19,7 @@ const S_KEY = "clipper.settings", H_KEY = "clipper.history";
 const getSettings = () => {
   const s = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(S_KEY) || "{}") };
   if (!s.resolverUrl) s.resolverUrl = DEFAULTS.resolverUrl;
+  if (!s.otherFolder || s.otherFolder === "Inbox") s.otherFolder = DEFAULTS.otherFolder; // 예전 기본값 정리
   return s;
 };
 const setSettings = s => localStorage.setItem(S_KEY, JSON.stringify(s));
