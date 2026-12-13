@@ -8,6 +8,7 @@ const DEFAULTS = {
   summaryLanguage: "한국어",
   tags: "clippings",
   includeOriginal: true,
+  cleanOriginal: true,
   autoOpen: true,
   otherFolder: "Inbox",
   articleFolders: ["61 News Scrap/0 ITAD 및 환경", "61 News Scrap/1 정치 경제 사회", "61 News Scrap/2 과학 기술", "61 News Scrap/3 건강", "61 News Scrap/8 스포츠 예능", "61 News Scrap/9 기타"],
@@ -74,7 +75,7 @@ function render() {
     <li class="item ${it.status}" data-id="${it.id}">
       <div class="title">${esc(it.title)}</div>
       <div class="url">${esc(it.url)}</div>
-      ${it.status === "working" ? `<div class="state"><span class="spin"></span> 읽고 요약하는 중… (30초~1분)</div>` : ""}
+      ${it.status === "working" ? `<div class="state"><span class="spin"></span> 읽고 정리하는 중… (1~2분)</div>` : ""}
       ${it.status === "error" ? `<div class="state err">실패: ${esc(it.error)}</div><button class="retry">다시 시도</button> <button class="del ghost">삭제</button>` : ""}
       ${it.status === "ready" || it.status === "saved" ? `
         <div class="meta">${esc(KIND[it.kind] || "")}${it.warn ? ` · <span class="err">원문 일부 못 가져옴</span>` : ""}</div>
@@ -119,6 +120,7 @@ function openSettings() {
   $("#s_youtubeFolders").value = s.youtubeFolders.join("\n");
   $("#s_includeOriginal").checked = s.includeOriginal;
   $("#s_autoOpen").checked = s.autoOpen;
+  $("#s_cleanOriginal").checked = s.cleanOriginal;
   $("#settings").hidden = false; $("#main").hidden = true;
 }
 $("#openSettings").onclick = openSettings;
@@ -133,6 +135,7 @@ $("#settingsForm").addEventListener("submit", e => {
   s.youtubeFolders = lines($("#s_youtubeFolders").value);
   s.includeOriginal = $("#s_includeOriginal").checked;
   s.autoOpen = $("#s_autoOpen").checked;
+  s.cleanOriginal = $("#s_cleanOriginal").checked;
   if (!s.model) s.model = DEFAULTS.model;
   setSettings(s);
   $("#settings").hidden = true; $("#main").hidden = false;

@@ -55,10 +55,16 @@ function prompt(url, kindHint, s) {
 
 페이지를 읽지 못했다면 error 에 이유를 적고, 링크 주소만으로 알 수 있는 범위에서 나머지를 채우세요.
 
-설명 없이, 답의 맨 끝에 아래 형식의 JSON 코드 블록 하나만 출력하세요:
+출력 순서 (설명이나 인사말 없이):
+1. 먼저 아래 형식의 JSON 코드 블록 하나:
 \`\`\`json
 {"kind":"", "folder":"", "title":"", "author":"", "site":"", "published":"", "one_line":"", "key_points":[], "keywords":[], "overview":"", "sections":[], "channel":"", "description":"", "error":""}
-\`\`\``;
+\`\`\`
+${kindHint === "youtube" || !s.cleanOriginal ? "" : `2. 그다음 기사 본문을 <article> 와 </article> 사이에 마크다운으로 옮겨 적으세요.
+   - 요약하거나 고쳐 쓰지 말고 본문 문장을 원래 순서대로 그대로 옮기세요. 본문 속 소제목·목록·표·인용은 마크다운으로 살리고, 본문 사진은 ![설명](이미지주소) 로 남기세요.
+   - 빼야 할 것: 광고와 광고 문구, 사이트 메뉴·검색창, 로그인·구독·앱 설치 안내, 공유 버튼 글자, "관련 기사"·"많이 본 뉴스"·추천 목록, 댓글, 기자 이메일·연락처, 저작권·무단전재 금지 문구, 페이지 하단 정보.
+   - 기사 제목은 다시 쓰지 마세요.
+   - 본문을 찾지 못한 페이지(기사가 아닌 페이지)면 <article></article> 을 비워 두세요.`}`;
 }
 
 function parseJson(text) {
@@ -84,18 +90,17 @@ async function askClaude(s, url, kindHint) {
     try {
       for (let turn = 0; turn < 4; turn++) {
         const params = {
-          model: s.model, max_tokens: 16000,
+          model: s.model, max_tokens: 64000,
           output_config: { effort: "low" },
           tools: v.tools, messages,
           betas: [...v.betas, ...(supportsFallback ? [FALLBACK_BETA] : [])],
           ...(supportsFallback ? { fallbacks: "default" } : {}),
         };
         if (!params.betas.length) delete params.betas;
-        const res = await client.beta.messages.create(params);
+        const res = await client.beta.messages.stream(params).finalMessage();
         content.push(...res.content);
         if (res.stop_reason === "pause_turn") { messages.push({ role: "assistant", content: res.content }); continue; }
         if (res.stop_reason === "refusal") throw new Error("모델이 이 페이지의 요약을 거절했습니다.");
-        if (res.stop_reason === "max_tokens") throw new Error("요약이 너무 길어 중간에 잘렸습니다.");
         break;
       }
       return content;
@@ -126,7 +131,9 @@ export async function analyze(url, s) {
   const ytId = youtubeId(url);
   const content = await askClaude(s, url, ytId ? "youtube" : "");
   const text = content.filter(b => b.type === "text").map(b => b.text).join("\n");
-  const r = parseJson(text);
+  const r = parseJson(text.replace(/<article>[\s\S]*$/, ""));
+  const am = text.match(/<article>([\s\S]*?)(<\/article>|$)/);
+  const clean = am && am[2] ? am[1].replace(/\n{3,}/g, "\n\n").trim() : ""; // 잘린 본문은 쓰지 않음
   const doc = fetchedDocument(content);
   const kind = ytId ? "youtube" : r.kind === "article" ? "article" : "other";
   const allowed = kind === "youtube" ? s.youtubeFolders : kind === "article" ? s.articleFolders : [s.otherFolder];
@@ -140,7 +147,7 @@ export async function analyze(url, s) {
     key_points: arr(r.key_points), keywords: arr(r.keywords),
     sections: arr(r.sections).filter(x => Number.isFinite(x?.start_seconds) && x.start_seconds >= 0).sort((a, b) => a.start_seconds - b.start_seconds),
     channel: r.channel || "", description: r.description || "",
-    original: kind === "youtube" ? "" : doc.text,
+    original: kind === "youtube" ? "" : (clean || doc.text),
     fetchError: r.error || doc.error || "",
   };
 }
