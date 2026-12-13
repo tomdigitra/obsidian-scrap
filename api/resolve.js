@@ -32,6 +32,11 @@ export default async function handler(req, res) {
       if (!next) break;
       url = new URL(decode(next), url).href;
     }
+    // 네이버 중계 주소(link.naver.com/bridge?url=…)는 안쪽 실제 주소로
+    try {
+      const u = new URL(url);
+      if (/(^|\.)link\.naver\.com$/.test(u.hostname) && u.searchParams.get("url")) url = u.searchParams.get("url");
+    } catch { /* 그대로 */ }
     res.setHeader("Cache-Control", "s-maxage=86400");
     return res.status(200).json({ url, title });
   } catch (e) {
