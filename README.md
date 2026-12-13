@@ -5,4 +5,4 @@
 - 서버 없음: GitHub Pages로 정적 호스팅
 - API 키는 각 휴대폰 브라우저에만 저장 (코드에 비밀 정보 없음)
 - `src/` 가 원본, `app.js` 는 빌드 결과: `npx esbuild src/app.js --bundle --minify --format=iife --outfile=app.js`
-- `api/resolve.js`: 단축주소(naver.me, share.google 등)를 실제 주소로 풀어 주는 Vercel 함수. 앱 설정의 "단축주소 풀기 도우미 주소"에 `https://<프로젝트>.vercel.app/api/resolve` 를 넣어 사용.
+- `api/resolve.js`: 단축주소를 실제 주소로 풀어 줌. `api/read.js`: 페이지를 일반 브라우저처럼 열어 본문만 마크다운으로 뽑아 줌(Readability + Turndown). 둘 다 Vercel 함수.

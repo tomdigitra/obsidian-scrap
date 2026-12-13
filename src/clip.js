@@ -38,9 +38,15 @@ export function ytLink(id, sec) {
 }
 
 // ---------- Claude ----------
-function prompt(url, kindHint, s, shared) {
+function prompt(url, kindHint, s, shared, page) {
   const art = s.articleFolders, yt = s.youtubeFolders;
-  return `다음 링크의 페이지를 web_fetch 도구로 한 번 읽은 뒤 ${s.summaryLanguage}로 정리해 주세요.
+  const head = page ? `아래는 다음 링크의 페이지에서 뽑아낸 본문입니다. ${s.summaryLanguage}로 정리해 주세요.
+
+링크: ${url}
+<page title=${JSON.stringify(page.title || "")} site=${JSON.stringify(page.siteName || "")} author=${JSON.stringify(page.byline || "")} published=${JSON.stringify(page.published || "")}>
+${page.markdown}
+</page>
+` : `다음 링크의 페이지를 web_fetch 도구로 한 번 읽은 뒤 ${s.summaryLanguage}로 정리해 주세요.
 
 링크: ${url}
 ${shared ? `공유할 때 함께 온 글: ${JSON.stringify(shared.slice(0, 500))}
@@ -49,7 +55,8 @@ ${shared ? `공유할 때 함께 온 글: ${JSON.stringify(shared.slice(0, 500))
  - 위 "함께 온 글"의 기사 제목(없으면 단축주소)으로 web_search 를 해서 원래 기사 주소를 찾고, 그 주소를 web_fetch로 읽으세요.
  - 네이버 뉴스면 n.news.naver.com 주소나 언론사 원래 주소 어느 쪽이든 좋습니다.
  - 실제로 읽은 원래 기사 주소를 JSON의 final_url 에 적으세요. (처음 링크를 그대로 읽었다면 비워 두세요.)
-
+`;
+  return `${head}
 할 일:
 1. 페이지 종류(kind)를 정하세요: ${kindHint === "youtube" ? '"youtube" (유튜브 영상입니다)' : '뉴스·기사·블로그 글이면 "article", 그 밖(쇼핑, 검색 결과, 서비스 소개 등)이면 "other"'}.
 2. 저장할 폴더(folder)를 아래 목록에서 정확히 하나 고르세요 (글자 그대로 복사).
@@ -62,7 +69,7 @@ ${shared ? `공유할 때 함께 온 글: ${JSON.stringify(shared.slice(0, 500))
    - keywords: 키워드 3~6개
    - youtube 이면 추가로 overview(3~5문장 개요), sections(설명란에 챕터 시간표가 있을 때만: start_seconds, title, summary; 없으면 빈 배열), channel(채널 이름), description(설명란 원문, 최대 1500자).
 
-페이지를 읽지 못했다면 error 에 이유를 적고, 링크 주소만으로 알 수 있는 범위에서 나머지를 채우세요.
+${page ? "" : "페이지를 읽지 못했다면 error 에 이유를 적고, "} ${page ? "" : "링크 주소만으로 알 수 있는 범위에서 나머지를 채우세요."}
 
 출력 순서 (설명이나 인사말 없이):
 1. 먼저 아래 형식의 JSON 코드 블록 하나:
@@ -89,12 +96,12 @@ const TOOL_VARIANTS = [
   { tools: [{ type: "web_fetch_20260318", name: "web_fetch", max_uses: 3, max_content_tokens: 60000 }, { type: "web_search_20260318", name: "web_search", max_uses: 2 }], betas: [] },
 ];
 
-async function askClaude(s, url, kindHint, shared) {
+async function askClaude(s, url, kindHint, shared, page) {
   const client = new Anthropic({ apiKey: s.apiKey, dangerouslyAllowBrowser: true, maxRetries: 2 });
   const supportsFallback = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-opus-5", "claude-fable-5-1"].includes(s.model);
   let lastErr;
-  for (const v of TOOL_VARIANTS) {
-    const messages = [{ role: "user", content: prompt(url, kindHint, s, shared) }];
+  for (const v of page ? [{ tools: [], betas: [] }] : TOOL_VARIANTS) {
+    const messages = [{ role: "user", content: prompt(url, kindHint, s, shared, page) }];
     const content = [];
     try {
       for (let turn = 0; turn < 4; turn++) {
@@ -106,6 +113,7 @@ async function askClaude(s, url, kindHint, shared) {
           ...(supportsFallback ? { fallbacks: "default" } : {}),
         };
         if (!params.betas.length) delete params.betas;
+        if (!params.tools.length) delete params.tools;
         const res = await client.beta.messages.stream(params).finalMessage();
         content.push(...res.content);
         if (res.stop_reason === "pause_turn") { messages.push({ role: "assistant", content: res.content }); continue; }
@@ -135,10 +143,25 @@ function fetchedDocument(content) {
   return { text: text.replace(/\n{3,}/g, "\n\n").trim(), title, error };
 }
 
+// Vercel 도우미가 일반 브라우저처럼 페이지를 열어 본문만 뽑아 줌 (PC 확장과 같은 방식)
+async function readPage(url, s) {
+  if (!s.resolverUrl) return null;
+  const api = s.resolverUrl.replace(/\/resolve\/?$/, "/read");
+  try {
+    const r = await (await fetch(`${api}?url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(20000) })).json();
+    if (!r.markdown || r.markdown.replace(/\s+/g, "").length < 200) return null;
+    // 본문 맨 앞에 제목이 또 있으면 뺌
+    r.markdown = r.markdown.replace(/^#{1,3} (.+)\n+/, (m, t) => (t.trim() === String(r.title).trim() ? "" : m));
+    return r;
+  } catch { return null; }
+}
+
 export async function analyze(url, s, shared = "") {
   if (!s.apiKey) throw new Error("설정에 Claude API 키를 넣어 주세요.");
   const ytId = youtubeId(url);
-  const content = await askClaude(s, url, ytId ? "youtube" : "", shared);
+  const page = ytId ? null : await readPage(url, s);
+  if (page?.url) url = page.url;
+  const content = await askClaude(s, url, ytId ? "youtube" : "", shared, page);
   const text = content.filter(b => b.type === "text").map(b => b.text).join("\n");
   const r = parseJson(text.replace(/<article>[\s\S]*$/, ""));
   const am = text.match(/<article>([\s\S]*?)(<\/article>|$)/);
@@ -150,14 +173,14 @@ export async function analyze(url, s, shared = "") {
   return {
     url: ytId ? `https://www.youtube.com/watch?v=${ytId}` : (/^https?:\/\//.test(r.final_url || "") ? r.final_url : url),
     videoId: ytId, kind, folder,
-    title: (r.title || doc.title || url).trim(),
-    author: r.author || r.channel || "", site: ytId ? "YouTube" : (r.site || safeHost(url)), published: r.published || "",
+    title: (r.title || page?.title || doc.title || url).trim(),
+    author: r.author || page?.byline || r.channel || "", site: ytId ? "YouTube" : (r.site || page?.siteName || safeHost(url)), published: r.published || page?.published || "",
     one_line: r.one_line || "", overview: r.overview || "",
     key_points: arr(r.key_points), keywords: arr(r.keywords),
     sections: arr(r.sections).filter(x => Number.isFinite(x?.start_seconds) && x.start_seconds >= 0).sort((a, b) => a.start_seconds - b.start_seconds),
     channel: r.channel || "", description: r.description || "",
-    original: kind === "youtube" ? "" : (clean || doc.text),
-    fetchError: r.error || doc.error || "",
+    original: kind === "youtube" ? "" : (clean || page?.markdown || doc.text),
+    fetchError: page ? "" : (r.error || doc.error || ""),
   };
 }
 const arr = v => (Array.isArray(v) ? v : []);
