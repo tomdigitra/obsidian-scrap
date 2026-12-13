@@ -12,6 +12,9 @@ export function firstUrl(...parts) {
   return "";
 }
 
+const SHORT_HOSTS = /^(naver\.me|share\.google|han\.gl|me2\.do|vo\.la|bit\.ly|t\.co|goo\.gl|g\.co|url\.kr|tinyurl\.com|buly\.kr|link\.naver\.com|m\.site\.naver\.com|a\.co|amzn\.to)$/i;
+export function isShortLink(href) { try { return SHORT_HOSTS.test(new URL(href).hostname); } catch { return false; } }
+
 export function youtubeId(href) {
   try {
     const u = new URL(href);

@@ -1,4 +1,4 @@
-import { firstUrl, analyze, buildNote, obsidianUri } from "./clip.js";
+import { firstUrl, analyze, buildNote, obsidianUri, isShortLink } from "./clip.js";
 
 // ---------- 설정 (이 휴대폰 브라우저에만 저장) ----------
 const DEFAULTS = {
@@ -10,6 +10,7 @@ const DEFAULTS = {
   includeOriginal: true,
   cleanOriginal: true,
   autoOpen: true,
+  resolverUrl: "",
   otherFolder: "Inbox",
   articleFolders: ["61 News Scrap/0 ITAD 및 환경", "61 News Scrap/1 정치 경제 사회", "61 News Scrap/2 과학 기술", "61 News Scrap/3 건강", "61 News Scrap/8 스포츠 예능", "61 News Scrap/9 기타"],
   youtubeFolders: ["45 Youtube Clipping/0 How to", "45 Youtube Clipping/1 Need to Study", "45 Youtube Clipping/2 Fun and Joy", "45 Youtube Clipping/3 Useful Info"],
@@ -42,10 +43,19 @@ async function clip(url, sharedTitle = "", shared = "") {
   setHistory(h);
   render();
   try {
+    // 단축주소면 먼저 실제 주소로 풀기 (도우미 서버가 설정된 경우)
+    if (isShortLink(url) && s.resolverUrl) {
+      try {
+        const r = await (await fetch(`${s.resolverUrl}${s.resolverUrl.includes("?") ? "&" : "?"}url=${encodeURIComponent(url)}`)).json();
+        if (r.url && /^https?:/.test(r.url)) { url = r.url; if (r.title && !shared) shared = r.title; updateItem(id, { url, title: r.title || url }); }
+      } catch { /* 풀지 못하면 그대로 진행 */ }
+    }
     const p = await analyze(url, s, shared);
+    const failed = p.kind !== "youtube" && !p.original && (!!p.fetchError || isShortLink(p.url));
+    if (failed) p.folder = s.otherFolder;
     const note = buildNote(p, s);
-    updateItem(id, { status: "ready", url: p.url, title: p.title, kind: p.kind, folder: p.folder, note, oneLine: p.one_line, warn: p.fetchError || "" });
-    if (s.autoOpen) openInObsidian(id, true);
+    updateItem(id, { status: "ready", url: p.url, title: p.title, kind: p.kind, folder: p.folder, note, oneLine: failed ? "" : p.one_line, warn: p.fetchError || "", failed });
+    if (s.autoOpen && !failed) openInObsidian(id, true);
   } catch (e) {
     updateItem(id, { status: "error", error: e?.message || String(e) });
   }
@@ -78,7 +88,8 @@ function render() {
       ${it.status === "working" ? `<div class="state"><span class="spin"></span> 읽고 정리하는 중… (1~2분)</div>` : ""}
       ${it.status === "error" ? `<div class="state err">실패: ${esc(it.error)}</div><button class="retry">다시 시도</button> <button class="del ghost">삭제</button>` : ""}
       ${it.status === "ready" || it.status === "saved" ? `
-        <div class="meta">${esc(KIND[it.kind] || "")}${it.warn ? ` · <span class="err">원문 일부 못 가져옴</span>` : ""}</div>
+        <div class="meta">${esc(KIND[it.kind] || "")}${it.failed ? "" : it.warn ? ` · <span class="err">원문 일부 못 가져옴</span>` : ""}</div>
+        ${it.failed ? `<div class="state err">이 페이지 내용을 읽지 못했습니다. 크롬에서 기사를 열어 크롬의 공유 버튼으로 다시 보내 보세요. (그래도 링크만 저장하려면 아래 버튼)</div>` : ""}
         ${it.oneLine ? `<div class="one">${esc(it.oneLine)}</div>` : ""}
         <label class="fl">저장 폴더 <select class="folder">${folderOptions(it, s)}</select></label>
         <div class="row">
@@ -113,7 +124,7 @@ $("#manual").addEventListener("submit", e => {
 });
 
 // ---------- 설정 화면 ----------
-const F = ["apiKey", "model", "vault", "tags", "otherFolder"];
+const F = ["apiKey", "model", "vault", "tags", "otherFolder", "resolverUrl"];
 function openSettings() {
   const s = getSettings();
   for (const k of F) $(`#s_${k}`).value = s[k];
