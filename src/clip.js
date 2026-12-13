@@ -35,11 +35,17 @@ export function ytLink(id, sec) {
 }
 
 // ---------- Claude ----------
-function prompt(url, kindHint, s) {
+function prompt(url, kindHint, s, shared) {
   const art = s.articleFolders, yt = s.youtubeFolders;
   return `다음 링크의 페이지를 web_fetch 도구로 한 번 읽은 뒤 ${s.summaryLanguage}로 정리해 주세요.
 
 링크: ${url}
+${shared ? `공유할 때 함께 온 글: ${JSON.stringify(shared.slice(0, 500))}
+` : ""}
+링크가 단축주소(naver.me, han.gl, bit.ly, t.co, me2.do, vo.la 등)이거나 web_fetch로 본문을 읽지 못하면:
+ - 위 "함께 온 글"의 기사 제목(없으면 단축주소)으로 web_search 를 해서 원래 기사 주소를 찾고, 그 주소를 web_fetch로 읽으세요.
+ - 네이버 뉴스면 n.news.naver.com 주소나 언론사 원래 주소 어느 쪽이든 좋습니다.
+ - 실제로 읽은 원래 기사 주소를 JSON의 final_url 에 적으세요. (처음 링크를 그대로 읽었다면 비워 두세요.)
 
 할 일:
 1. 페이지 종류(kind)를 정하세요: ${kindHint === "youtube" ? '"youtube" (유튜브 영상입니다)' : '뉴스·기사·블로그 글이면 "article", 그 밖(쇼핑, 검색 결과, 서비스 소개 등)이면 "other"'}.
@@ -58,7 +64,7 @@ function prompt(url, kindHint, s) {
 출력 순서 (설명이나 인사말 없이):
 1. 먼저 아래 형식의 JSON 코드 블록 하나:
 \`\`\`json
-{"kind":"", "folder":"", "title":"", "author":"", "site":"", "published":"", "one_line":"", "key_points":[], "keywords":[], "overview":"", "sections":[], "channel":"", "description":"", "error":""}
+{"kind":"", "folder":"", "title":"", "author":"", "site":"", "published":"", "one_line":"", "key_points":[], "keywords":[], "overview":"", "sections":[], "channel":"", "description":"", "final_url":"", "error":""}
 \`\`\`
 ${kindHint === "youtube" || !s.cleanOriginal ? "" : `2. 그다음 기사 본문을 <article> 와 </article> 사이에 마크다운으로 옮겨 적으세요.
    - 요약하거나 고쳐 쓰지 말고 본문 문장을 원래 순서대로 그대로 옮기세요. 본문 속 소제목·목록·표·인용은 마크다운으로 살리고, 본문 사진은 ![설명](이미지주소) 로 남기세요.
@@ -76,16 +82,16 @@ function parseJson(text) {
 
 // web_fetch 도구 버전: 원문을 그대로 돌려받는 기본 버전을 먼저 쓰고, 거절되면 최신 버전으로
 const TOOL_VARIANTS = [
-  { tools: [{ type: "web_fetch_20250910", name: "web_fetch", max_uses: 2, max_content_tokens: 60000 }], betas: ["web-fetch-2025-09-10"] },
-  { tools: [{ type: "web_fetch_20260318", name: "web_fetch", max_uses: 2, max_content_tokens: 60000 }], betas: [] },
+  { tools: [{ type: "web_fetch_20250910", name: "web_fetch", max_uses: 3, max_content_tokens: 60000 }, { type: "web_search_20250305", name: "web_search", max_uses: 2 }], betas: ["web-fetch-2025-09-10"] },
+  { tools: [{ type: "web_fetch_20260318", name: "web_fetch", max_uses: 3, max_content_tokens: 60000 }, { type: "web_search_20260318", name: "web_search", max_uses: 2 }], betas: [] },
 ];
 
-async function askClaude(s, url, kindHint) {
+async function askClaude(s, url, kindHint, shared) {
   const client = new Anthropic({ apiKey: s.apiKey, dangerouslyAllowBrowser: true, maxRetries: 2 });
   const supportsFallback = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-opus-5", "claude-fable-5-1"].includes(s.model);
   let lastErr;
   for (const v of TOOL_VARIANTS) {
-    const messages = [{ role: "user", content: prompt(url, kindHint, s) }];
+    const messages = [{ role: "user", content: prompt(url, kindHint, s, shared) }];
     const content = [];
     try {
       for (let turn = 0; turn < 4; turn++) {
@@ -126,10 +132,10 @@ function fetchedDocument(content) {
   return { text: text.replace(/\n{3,}/g, "\n\n").trim(), title, error };
 }
 
-export async function analyze(url, s) {
+export async function analyze(url, s, shared = "") {
   if (!s.apiKey) throw new Error("설정에 Claude API 키를 넣어 주세요.");
   const ytId = youtubeId(url);
-  const content = await askClaude(s, url, ytId ? "youtube" : "");
+  const content = await askClaude(s, url, ytId ? "youtube" : "", shared);
   const text = content.filter(b => b.type === "text").map(b => b.text).join("\n");
   const r = parseJson(text.replace(/<article>[\s\S]*$/, ""));
   const am = text.match(/<article>([\s\S]*?)(<\/article>|$)/);
@@ -139,7 +145,7 @@ export async function analyze(url, s) {
   const allowed = kind === "youtube" ? s.youtubeFolders : kind === "article" ? s.articleFolders : [s.otherFolder];
   const folder = allowed.includes(r.folder) ? r.folder : (allowed.find(f => /9 기타|기타/.test(f)) || allowed[0] || s.otherFolder);
   return {
-    url: ytId ? `https://www.youtube.com/watch?v=${ytId}` : url,
+    url: ytId ? `https://www.youtube.com/watch?v=${ytId}` : (/^https?:\/\//.test(r.final_url || "") ? r.final_url : url),
     videoId: ytId, kind, folder,
     title: (r.title || doc.title || url).trim(),
     author: r.author || r.channel || "", site: ytId ? "YouTube" : (r.site || safeHost(url)), published: r.published || "",

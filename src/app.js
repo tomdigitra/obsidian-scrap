@@ -34,17 +34,17 @@ const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const KIND = { article: "뉴스·기사", youtube: "유튜브", other: "기타" };
 
 // ---------- 처리 ----------
-async function clip(url, sharedTitle = "") {
+async function clip(url, sharedTitle = "", shared = "") {
   const s = getSettings();
   const id = Date.now().toString(36);
   const h = getHistory();
-  h.unshift({ id, url, title: sharedTitle || url, status: "working", at: new Date().toISOString() });
+  h.unshift({ id, url, shared, title: sharedTitle || url, status: "working", at: new Date().toISOString() });
   setHistory(h);
   render();
   try {
-    const p = await analyze(url, s);
+    const p = await analyze(url, s, shared);
     const note = buildNote(p, s);
-    updateItem(id, { status: "ready", title: p.title, kind: p.kind, folder: p.folder, note, oneLine: p.one_line, warn: p.fetchError || "" });
+    updateItem(id, { status: "ready", url: p.url, title: p.title, kind: p.kind, folder: p.folder, note, oneLine: p.one_line, warn: p.fetchError || "" });
     if (s.autoOpen) openInObsidian(id, true);
   } catch (e) {
     updateItem(id, { status: "error", error: e?.message || String(e) });
@@ -97,7 +97,7 @@ $("#list").addEventListener("click", e => {
   if (e.target.matches(".save")) openInObsidian(id);
   else if (e.target.matches(".preview")) { const pv = li.querySelector(".pv"); pv.hidden = !pv.hidden; }
   else if (e.target.matches(".del")) { setHistory(getHistory().filter(x => x.id !== id)); render(); }
-  else if (e.target.matches(".retry")) { const it = getHistory().find(x => x.id === id); setHistory(getHistory().filter(x => x.id !== id)); clip(it.url, it.title); }
+  else if (e.target.matches(".retry")) { const it = getHistory().find(x => x.id === id); setHistory(getHistory().filter(x => x.id !== id)); clip(it.url, it.title, it.shared || ""); }
 });
 $("#list").addEventListener("change", e => {
   if (e.target.matches(".folder")) updateItem(e.target.closest("li.item").dataset.id, { folder: e.target.value });
@@ -105,10 +105,11 @@ $("#list").addEventListener("change", e => {
 
 $("#manual").addEventListener("submit", e => {
   e.preventDefault();
-  const url = firstUrl($("#manualUrl").value);
+  const raw = $("#manualUrl").value, url = firstUrl(raw);
   if (!url) { alert("링크(https://…)를 넣어 주세요."); return; }
   $("#manualUrl").value = "";
-  clip(url);
+  const shared = raw.replace(url, "").trim();
+  clip(url, shared.split("\n")[0].slice(0, 120), shared);
 });
 
 // ---------- 설정 화면 ----------
@@ -149,7 +150,8 @@ function handleShare() {
   const url = firstUrl(q.get("url"), q.get("text"), q.get("title"));
   const title = (q.get("title") || "").trim();
   history.replaceState(null, "", location.pathname); // 새로고침해도 다시 처리하지 않도록
-  if (url) clip(url, title);
+  const shared = [q.get("title"), q.get("text")].filter(Boolean).join("\n").replace(url, "").trim();
+  if (url) clip(url, title || shared.split("\n")[0].slice(0, 120), shared);
   else alert("공유된 내용에서 링크를 찾지 못했습니다.");
 }
 
