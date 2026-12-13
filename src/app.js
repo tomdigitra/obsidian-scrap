@@ -9,7 +9,7 @@ const DEFAULTS = {
   tags: "clippings",
   includeOriginal: true,
   cleanOriginal: true,
-  autoOpen: true,
+  autoOpen: false,
   resolverUrl: "https://obsidian-scrap-vfm3.vercel.app/api/resolve",
   otherFolder: "00 Inbox",
   articleFolders: ["61 News Scrap/0 ITAD 및 환경", "61 News Scrap/1 정치 경제 사회", "61 News Scrap/2 과학 기술", "61 News Scrap/3 건강", "61 News Scrap/8 스포츠 예능", "61 News Scrap/9 기타"],
@@ -19,6 +19,7 @@ const S_KEY = "clipper.settings", H_KEY = "clipper.history";
 const getSettings = () => {
   const s = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(S_KEY) || "{}") };
   if (!s.resolverUrl) s.resolverUrl = DEFAULTS.resolverUrl;
+  if (!s.v2) { s.autoOpen = false; s.v2 = true; localStorage.setItem(S_KEY, JSON.stringify(s)); } // 저장은 버튼을 눌렀을 때만 (한 번 정리)
   if (!s.otherFolder || s.otherFolder === "Inbox") s.otherFolder = DEFAULTS.otherFolder; // 예전 기본값 정리
   return s;
 };
@@ -97,12 +98,13 @@ function render() {
         ${it.failed ? `<div class="state err">이 페이지 내용을 읽지 못했습니다. 크롬에서 기사를 열어 크롬의 공유 버튼으로 다시 보내 보세요. (그래도 링크만 저장하려면 아래 버튼)</div>` : ""}
         ${it.oneLine ? `<div class="one">${esc(it.oneLine)}</div>` : ""}
         <label class="fl">저장 폴더 <select class="folder">${folderOptions(it, s)}</select></label>
+        ${it.status === "ready" ? `<div class="state ok">정리가 끝났습니다. 폴더를 확인하고 저장을 누르세요.</div>` : ""}
         <div class="row">
           <button class="save">${it.status === "saved" ? "다시 저장" : "옵시디언에 저장"}</button>
           <button class="preview ghost">미리보기</button>
           <button class="del ghost">삭제</button>
         </div>
-        ${it.status === "saved" ? `<div class="state ok">옵시디언으로 보냈습니다. 옵시디언이 열리지 않았다면 '다시 저장'을 누르세요.</div>` : ""}
+        ${it.status === "saved" ? `<div class="state ok">옵시디언으로 보냈습니다.</div>` : ""}
         <pre class="pv" hidden>${esc(it.note)}</pre>` : ""}
     </li>`).join("") : `<li class="empty">아직 스크랩한 글이 없습니다.<br>크롬에서 기사를 보다가 <b>공유 → 옵시디언 스크랩</b>을 눌러 보세요.</li>`;
 }
