@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#6b4fd8">
+<title>옵시디언 스크랩</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="main">
+  <header><h1>옵시디언 스크랩</h1><button id="openSettings" class="ghost">설정</button></header>
+  <div id="nokey" class="notice" hidden>먼저 <b>설정</b>에서 Claude API 키를 넣어 주세요. <button id="nokeyBtn">설정 열기</button></div>
+  <form id="manual"><input id="manualUrl" type="url" placeholder="링크를 붙여 넣어도 됩니다 (https://…)"><button>스크랩</button></form>
+  <ul id="list"></ul>
+</main>
+
+<section id="settings" hidden>
+  <header><h1>설정</h1><button id="closeSettings" class="ghost">닫기</button></header>
+  <form id="settingsForm">
+    <label>Claude API 키 <input id="s_apiKey" type="password" autocomplete="off" placeholder="sk-ant-..."></label>
+    <p class="hint">이 휴대폰 브라우저 안에만 저장되고, Anthropic 서버로만 보내집니다.</p>
+    <label>모델 <input id="s_model"></label>
+    <label>볼트 이름 <input id="s_vault"></label>
+    <p class="hint">휴대폰 옵시디언에 보이는 볼트 이름과 똑같아야 합니다.</p>
+    <label>태그 (쉼표로 구분) <input id="s_tags"></label>
+    <label>기타 페이지 폴더 <input id="s_otherFolder"></label>
+    <label>뉴스·기사 폴더 (한 줄에 하나, AI가 이 중에서 고름) <textarea id="s_articleFolders" rows="6"></textarea></label>
+    <label>유튜브 폴더 (한 줄에 하나) <textarea id="s_youtubeFolders" rows="4"></textarea></label>
+    <label class="chk"><input id="s_includeOriginal" type="checkbox"> 원문도 함께 저장</label>
+    <label class="chk"><input id="s_autoOpen" type="checkbox"> 요약이 끝나면 옵시디언 바로 열기</label>
+    <button>저장</button>
+  </form>
+</section>
+<script src="app.js"></script>
+</body>
+</html>

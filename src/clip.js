@@ -1,0 +1,215 @@
+// 링크 하나를 받아 Claude로 읽고·요약·분류한 뒤 옵시디언 노트(마크다운)를 만듦
+import Anthropic from "@anthropic-ai/sdk";
+
+const FALLBACK_BETA = "server-side-fallback-2026-07-01";
+
+// ---------- 링크 ----------
+export function firstUrl(...parts) {
+  for (const p of parts) {
+    const m = String(p || "").match(/https?:\/\/[^\s<>"'）)\]]+/);
+    if (m) return m[0].replace(/[.,;:!?。，、]+$/, "");
+  }
+  return "";
+}
+
+export function youtubeId(href) {
+  try {
+    const u = new URL(href);
+    if (u.hostname === "youtu.be") return u.pathname.slice(1).split("/")[0] || null;
+    if (!/(^|\.)youtube\.com$/.test(u.hostname)) return null;
+    if (u.pathname === "/watch") return u.searchParams.get("v");
+    const m = u.pathname.match(/^\/(shorts|live|embed)\/([\w-]{6,})/);
+    return m ? m[2] : null;
+  } catch { return null; }
+}
+
+// ---------- 시간 표시 (확장과 동일) ----------
+export function clock(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60, p = n => String(n).padStart(2, "0");
+  return h ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`;
+}
+export function ytLink(id, sec) {
+  sec = Math.max(0, Math.floor(sec));
+  return `https://www.youtube.com/watch?v=${id}&t=${sec}s#t=${sec}`;
+}
+
+// ---------- Claude ----------
+function prompt(url, kindHint, s) {
+  const art = s.articleFolders, yt = s.youtubeFolders;
+  return `다음 링크의 페이지를 web_fetch 도구로 한 번 읽은 뒤 ${s.summaryLanguage}로 정리해 주세요.
+
+링크: ${url}
+
+할 일:
+1. 페이지 종류(kind)를 정하세요: ${kindHint === "youtube" ? '"youtube" (유튜브 영상입니다)' : '뉴스·기사·블로그 글이면 "article", 그 밖(쇼핑, 검색 결과, 서비스 소개 등)이면 "other"'}.
+2. 저장할 폴더(folder)를 아래 목록에서 정확히 하나 고르세요 (글자 그대로 복사).
+   - article 이면: ${art.map(f => JSON.stringify(f)).join(", ")}
+   - youtube 이면: ${yt.map(f => JSON.stringify(f)).join(", ")}
+   - other 이면: ${JSON.stringify(s.otherFolder)}
+3. 요약을 만드세요.
+   - one_line: 한 문장 요약
+   - key_points: 핵심 내용 3~7개
+   - keywords: 키워드 3~6개
+   - youtube 이면 추가로 overview(3~5문장 개요), sections(설명란에 챕터 시간표가 있을 때만: start_seconds, title, summary; 없으면 빈 배열), channel(채널 이름), description(설명란 원문, 최대 1500자).
+
+페이지를 읽지 못했다면 error 에 이유를 적고, 링크 주소만으로 알 수 있는 범위에서 나머지를 채우세요.
+
+설명 없이, 답의 맨 끝에 아래 형식의 JSON 코드 블록 하나만 출력하세요:
+\`\`\`json
+{"kind":"", "folder":"", "title":"", "author":"", "site":"", "published":"", "one_line":"", "key_points":[], "keywords":[], "overview":"", "sections":[], "channel":"", "description":"", "error":""}
+\`\`\``;
+}
+
+function parseJson(text) {
+  const blocks = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)].map(m => m[1]);
+  const cands = blocks.length ? blocks.reverse() : [text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)];
+  for (const c of cands) { try { return JSON.parse(c); } catch { /* 다음 후보 */ } }
+  throw new Error("Claude 응답을 해석하지 못했습니다.");
+}
+
+// web_fetch 도구 버전: 원문을 그대로 돌려받는 기본 버전을 먼저 쓰고, 거절되면 최신 버전으로
+const TOOL_VARIANTS = [
+  { tools: [{ type: "web_fetch_20250910", name: "web_fetch", max_uses: 2, max_content_tokens: 60000 }], betas: ["web-fetch-2025-09-10"] },
+  { tools: [{ type: "web_fetch_20260318", name: "web_fetch", max_uses: 2, max_content_tokens: 60000 }], betas: [] },
+];
+
+async function askClaude(s, url, kindHint) {
+  const client = new Anthropic({ apiKey: s.apiKey, dangerouslyAllowBrowser: true, maxRetries: 2 });
+  const supportsFallback = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-opus-5", "claude-fable-5-1"].includes(s.model);
+  let lastErr;
+  for (const v of TOOL_VARIANTS) {
+    const messages = [{ role: "user", content: prompt(url, kindHint, s) }];
+    const content = [];
+    try {
+      for (let turn = 0; turn < 4; turn++) {
+        const params = {
+          model: s.model, max_tokens: 16000,
+          output_config: { effort: "low" },
+          tools: v.tools, messages,
+          betas: [...v.betas, ...(supportsFallback ? [FALLBACK_BETA] : [])],
+          ...(supportsFallback ? { fallbacks: "default" } : {}),
+        };
+        if (!params.betas.length) delete params.betas;
+        const res = await client.beta.messages.create(params);
+        content.push(...res.content);
+        if (res.stop_reason === "pause_turn") { messages.push({ role: "assistant", content: res.content }); continue; }
+        if (res.stop_reason === "refusal") throw new Error("모델이 이 페이지의 요약을 거절했습니다.");
+        if (res.stop_reason === "max_tokens") throw new Error("요약이 너무 길어 중간에 잘렸습니다.");
+        break;
+      }
+      return content;
+    } catch (e) {
+      lastErr = e;
+      // 도구 버전·베타 이름이 거절된 경우에만 다음 버전으로 재시도
+      if (!(e instanceof Anthropic.BadRequestError) || !/tool|beta|web_fetch/i.test(e.message)) throw e;
+    }
+  }
+  throw lastErr;
+}
+
+function fetchedDocument(content) {
+  let text = "", title = "", error = "";
+  for (const b of content) {
+    if (b.type !== "web_fetch_tool_result") continue;
+    const c = b.content;
+    if (c?.type === "web_fetch_result") {
+      const d = c.content;
+      if (d?.source?.type === "text" && d.source.data && d.source.data.length > text.length) { text = d.source.data; title = d.title || title; }
+    } else if (c?.error_code) error = c.error_code;
+  }
+  return { text: text.replace(/\n{3,}/g, "\n\n").trim(), title, error };
+}
+
+export async function analyze(url, s) {
+  if (!s.apiKey) throw new Error("설정에 Claude API 키를 넣어 주세요.");
+  const ytId = youtubeId(url);
+  const content = await askClaude(s, url, ytId ? "youtube" : "");
+  const text = content.filter(b => b.type === "text").map(b => b.text).join("\n");
+  const r = parseJson(text);
+  const doc = fetchedDocument(content);
+  const kind = ytId ? "youtube" : r.kind === "article" ? "article" : "other";
+  const allowed = kind === "youtube" ? s.youtubeFolders : kind === "article" ? s.articleFolders : [s.otherFolder];
+  const folder = allowed.includes(r.folder) ? r.folder : (allowed.find(f => /9 기타|기타/.test(f)) || allowed[0] || s.otherFolder);
+  return {
+    url: ytId ? `https://www.youtube.com/watch?v=${ytId}` : url,
+    videoId: ytId, kind, folder,
+    title: (r.title || doc.title || url).trim(),
+    author: r.author || r.channel || "", site: ytId ? "YouTube" : (r.site || safeHost(url)), published: r.published || "",
+    one_line: r.one_line || "", overview: r.overview || "",
+    key_points: arr(r.key_points), keywords: arr(r.keywords),
+    sections: arr(r.sections).filter(x => Number.isFinite(x?.start_seconds) && x.start_seconds >= 0).sort((a, b) => a.start_seconds - b.start_seconds),
+    channel: r.channel || "", description: r.description || "",
+    original: kind === "youtube" ? "" : doc.text,
+    fetchError: r.error || doc.error || "",
+  };
+}
+const arr = v => (Array.isArray(v) ? v : []);
+const safeHost = u => { try { return new URL(u).hostname; } catch { return ""; } };
+
+// ---------- 노트 (확장과 같은 모양) ----------
+function yamlStr(v) { return JSON.stringify(String(v ?? "")); }
+function today() {
+  const d = new Date(), p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+export function safeFileName(title) {
+  return (title || "Untitled").replace(/[\\/:*?"<>|#^\[\]]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "Untitled";
+}
+const linkText = t => String(t).replace(/[\[\]]/g, "");
+
+function frontmatter(p, s, extraTags, extra = []) {
+  const tags = [...String(s.tags || "").split(/[,\s]+/).filter(Boolean), ...extraTags];
+  return [
+    "---",
+    `title: ${yamlStr(p.title)}`,
+    `source: ${yamlStr(p.url)}`,
+    p.author ? `author: ${yamlStr(p.author)}` : null,
+    p.site ? `site: ${yamlStr(p.site)}` : null,
+    p.published ? `published: ${yamlStr(p.published)}` : null,
+    ...extra,
+    `created: ${today()}`,
+    tags.length ? `tags:\n${[...new Set(tags)].map(t => `  - ${t}`).join("\n")}` : null,
+    "---",
+  ].filter(Boolean).join("\n");
+}
+
+function summaryBlock(p) {
+  let b = `**한 줄 요약:** ${p.one_line}\n`;
+  if (p.key_points.length) b += `\n**핵심 내용**\n${p.key_points.map(k => `- ${k}`).join("\n")}\n`;
+  if (p.keywords.length) b += `\n**키워드:** ${p.keywords.join(", ")}\n`;
+  return b;
+}
+
+export function buildNote(p, s) {
+  if (p.kind === "youtube") return buildYoutubeNote(p, s);
+  let b = `${frontmatter(p, s, p.kind === "article" ? ["news"] : [])}\n\n# ${p.title}\n\n> 출처: [${linkText(p.title)}](${p.url})\n`;
+  b += `\n## 요약\n\n${summaryBlock(p)}`;
+  if (s.includeOriginal) {
+    b += p.original ? `\n## 원문\n\n${p.original}\n`
+      : `\n## 원문\n\n> [!info] 원문을 가져오지 못했습니다${p.fetchError ? ` (${p.fetchError})` : ""}. 출처 링크에서 확인하세요.\n`;
+  }
+  return b;
+}
+
+function buildYoutubeNote(p, s) {
+  const id = p.videoId;
+  let b = `${frontmatter(p, s, ["youtube"], [p.channel ? `channel: ${yamlStr(p.channel)}` : null].filter(Boolean))}\n\n# ${p.title}\n\n![](https://www.youtube.com/watch?v=${id})\n\n`;
+  b += (p.channel ? `> 채널: ${p.channel}\n` : "") + `> 출처: [${linkText(p.title)}](${p.url})\n`;
+  b += `\n## 요약\n\n**한 줄 요약:** ${p.one_line}\n\n${p.overview || "> [!info] 휴대폰에서는 자막을 가져올 수 없어 제목·설명란 기준으로 정리했습니다."}\n`;
+  if (p.sections.length) {
+    b += `\n## 타임라인\n\n` + p.sections.map(x => `- [${clock(x.start_seconds)}](${ytLink(id, x.start_seconds)}) **${x.title}**  \n  ${x.summary || ""}`).join("\n") + "\n";
+  }
+  if (p.key_points.length) b += `\n## 핵심 내용\n\n${p.key_points.map(k => `- ${k}`).join("\n")}\n`;
+  if (p.keywords.length) b += `\n**키워드:** ${p.keywords.join(", ")}\n`;
+  if (s.includeOriginal && p.description) b += `\n## 영상 설명\n\n> [!note]- 설명란 (펼치기)\n> ${p.description.replace(/\n/g, "\n> ")}\n`;
+  return b;
+}
+
+// ---------- 옵시디언 URI ----------
+export function obsidianUri(folder, title, note, s) {
+  const file = (folder ? `${folder.replace(/^\/+|\/+$/g, "")}/` : "") + safeFileName(title);
+  let u = "obsidian://new?";
+  if (s.vault) u += `vault=${encodeURIComponent(s.vault)}&`;
+  return u + `file=${encodeURIComponent(file)}&content=${encodeURIComponent(note)}`;
+}

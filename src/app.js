@@ -1,0 +1,157 @@
+import { firstUrl, analyze, buildNote, obsidianUri } from "./clip.js";
+
+// ---------- 설정 (이 휴대폰 브라우저에만 저장) ----------
+const DEFAULTS = {
+  apiKey: "",
+  model: "claude-opus-5-5",
+  vault: "TP ObSyncV1",
+  summaryLanguage: "한국어",
+  tags: "clippings",
+  includeOriginal: true,
+  autoOpen: true,
+  otherFolder: "Inbox",
+  articleFolders: ["61 News Scrap/0 ITAD 및 환경", "61 News Scrap/1 정치 경제 사회", "61 News Scrap/2 과학 기술", "61 News Scrap/3 건강", "61 News Scrap/8 스포츠 예능", "61 News Scrap/9 기타"],
+  youtubeFolders: ["45 Youtube Clipping/0 How to", "45 Youtube Clipping/1 Need to Study", "45 Youtube Clipping/2 Fun and Joy", "45 Youtube Clipping/3 Useful Info"],
+};
+const S_KEY = "clipper.settings", H_KEY = "clipper.history";
+const getSettings = () => ({ ...DEFAULTS, ...JSON.parse(localStorage.getItem(S_KEY) || "{}") });
+const setSettings = s => localStorage.setItem(S_KEY, JSON.stringify(s));
+const getHistory = () => JSON.parse(localStorage.getItem(H_KEY) || "[]");
+function setHistory(h) {
+  // 용량 초과 시 오래된 항목부터 버림
+  h = h.slice(0, 30);
+  while (h.length) { try { localStorage.setItem(H_KEY, JSON.stringify(h)); return; } catch { h.pop(); } }
+}
+function updateItem(id, patch) {
+  const h = getHistory(), i = h.findIndex(x => x.id === id);
+  if (i >= 0) { h[i] = { ...h[i], ...patch }; setHistory(h); }
+  render();
+}
+
+const $ = sel => document.querySelector(sel);
+const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const KIND = { article: "뉴스·기사", youtube: "유튜브", other: "기타" };
+
+// ---------- 처리 ----------
+async function clip(url, sharedTitle = "") {
+  const s = getSettings();
+  const id = Date.now().toString(36);
+  const h = getHistory();
+  h.unshift({ id, url, title: sharedTitle || url, status: "working", at: new Date().toISOString() });
+  setHistory(h);
+  render();
+  try {
+    const p = await analyze(url, s);
+    const note = buildNote(p, s);
+    updateItem(id, { status: "ready", title: p.title, kind: p.kind, folder: p.folder, note, oneLine: p.one_line, warn: p.fetchError || "" });
+    if (s.autoOpen) openInObsidian(id, true);
+  } catch (e) {
+    updateItem(id, { status: "error", error: e?.message || String(e) });
+  }
+}
+
+function openInObsidian(id, auto = false) {
+  const it = getHistory().find(x => x.id === id);
+  if (!it?.note) return;
+  const uri = obsidianUri(it.folder, it.title, it.note, getSettings());
+  updateItem(id, { status: "saved" });
+  // 자동 열기는 브라우저가 막을 수 있음 → 그 경우 버튼으로 저장
+  window.location.href = uri;
+}
+
+// ---------- 화면 ----------
+function folderOptions(it, s) {
+  const list = it.kind === "youtube" ? s.youtubeFolders : it.kind === "article" ? s.articleFolders : [];
+  const all = [...new Set([it.folder, ...list, s.otherFolder, ...s.articleFolders, ...s.youtubeFolders])].filter(Boolean);
+  return all.map(f => `<option ${f === it.folder ? "selected" : ""}>${esc(f)}</option>`).join("");
+}
+
+function render() {
+  const s = getSettings();
+  $("#nokey").hidden = !!s.apiKey;
+  const h = getHistory();
+  $("#list").innerHTML = h.length ? h.map(it => `
+    <li class="item ${it.status}" data-id="${it.id}">
+      <div class="title">${esc(it.title)}</div>
+      <div class="url">${esc(it.url)}</div>
+      ${it.status === "working" ? `<div class="state"><span class="spin"></span> 읽고 요약하는 중… (30초~1분)</div>` : ""}
+      ${it.status === "error" ? `<div class="state err">실패: ${esc(it.error)}</div><button class="retry">다시 시도</button> <button class="del ghost">삭제</button>` : ""}
+      ${it.status === "ready" || it.status === "saved" ? `
+        <div class="meta">${esc(KIND[it.kind] || "")}${it.warn ? ` · <span class="err">원문 일부 못 가져옴</span>` : ""}</div>
+        ${it.oneLine ? `<div class="one">${esc(it.oneLine)}</div>` : ""}
+        <label class="fl">저장 폴더 <select class="folder">${folderOptions(it, s)}</select></label>
+        <div class="row">
+          <button class="save">${it.status === "saved" ? "다시 저장" : "옵시디언에 저장"}</button>
+          <button class="preview ghost">미리보기</button>
+          <button class="del ghost">삭제</button>
+        </div>
+        ${it.status === "saved" ? `<div class="state ok">옵시디언으로 보냈습니다. 옵시디언이 열리지 않았다면 '다시 저장'을 누르세요.</div>` : ""}
+        <pre class="pv" hidden>${esc(it.note)}</pre>` : ""}
+    </li>`).join("") : `<li class="empty">아직 스크랩한 글이 없습니다.<br>크롬에서 기사를 보다가 <b>공유 → 옵시디언 스크랩</b>을 눌러 보세요.</li>`;
+}
+
+$("#list").addEventListener("click", e => {
+  const li = e.target.closest("li.item"); if (!li) return;
+  const id = li.dataset.id;
+  if (e.target.matches(".save")) openInObsidian(id);
+  else if (e.target.matches(".preview")) { const pv = li.querySelector(".pv"); pv.hidden = !pv.hidden; }
+  else if (e.target.matches(".del")) { setHistory(getHistory().filter(x => x.id !== id)); render(); }
+  else if (e.target.matches(".retry")) { const it = getHistory().find(x => x.id === id); setHistory(getHistory().filter(x => x.id !== id)); clip(it.url, it.title); }
+});
+$("#list").addEventListener("change", e => {
+  if (e.target.matches(".folder")) updateItem(e.target.closest("li.item").dataset.id, { folder: e.target.value });
+});
+
+$("#manual").addEventListener("submit", e => {
+  e.preventDefault();
+  const url = firstUrl($("#manualUrl").value);
+  if (!url) { alert("링크(https://…)를 넣어 주세요."); return; }
+  $("#manualUrl").value = "";
+  clip(url);
+});
+
+// ---------- 설정 화면 ----------
+const F = ["apiKey", "model", "vault", "tags", "otherFolder"];
+function openSettings() {
+  const s = getSettings();
+  for (const k of F) $(`#s_${k}`).value = s[k];
+  $("#s_articleFolders").value = s.articleFolders.join("\n");
+  $("#s_youtubeFolders").value = s.youtubeFolders.join("\n");
+  $("#s_includeOriginal").checked = s.includeOriginal;
+  $("#s_autoOpen").checked = s.autoOpen;
+  $("#settings").hidden = false; $("#main").hidden = true;
+}
+$("#openSettings").onclick = openSettings;
+$("#nokeyBtn").onclick = openSettings;
+$("#closeSettings").onclick = () => { $("#settings").hidden = true; $("#main").hidden = false; };
+$("#settingsForm").addEventListener("submit", e => {
+  e.preventDefault();
+  const s = getSettings();
+  for (const k of F) s[k] = $(`#s_${k}`).value.trim();
+  const lines = v => v.split("\n").map(x => x.trim().replace(/^\/+|\/+$/g, "")).filter(Boolean);
+  s.articleFolders = lines($("#s_articleFolders").value);
+  s.youtubeFolders = lines($("#s_youtubeFolders").value);
+  s.includeOriginal = $("#s_includeOriginal").checked;
+  s.autoOpen = $("#s_autoOpen").checked;
+  if (!s.model) s.model = DEFAULTS.model;
+  setSettings(s);
+  $("#settings").hidden = true; $("#main").hidden = false;
+  render();
+});
+
+// ---------- 공유로 열렸을 때 ----------
+function handleShare() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has("url") && !q.has("text") && !q.has("title")) return;
+  const url = firstUrl(q.get("url"), q.get("text"), q.get("title"));
+  const title = (q.get("title") || "").trim();
+  history.replaceState(null, "", location.pathname); // 새로고침해도 다시 처리하지 않도록
+  if (url) clip(url, title);
+  else alert("공유된 내용에서 링크를 찾지 못했습니다.");
+}
+
+// 처리 도중 앱이 닫혀 멈춘 항목 정리
+setHistory(getHistory().map(x => (x.status === "working" && Date.now() - Date.parse(x.at) > 5 * 60000 ? { ...x, status: "error", error: "처리 중 앱이 닫혔습니다." } : x)));
+render();
+handleShare();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
