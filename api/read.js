@@ -57,6 +57,6 @@ export default async function handler(req, res) {
     res.setHeader("Cache-Control", "s-maxage=3600");
     return res.status(200).json({ url: p.url, ...a, title: a.title || p.title });
   } catch (e) {
-    return res.status(502).json({ error: String(e?.message || e) });
+    return res.status(200).json({ error: String(e?.message || e), cause: String(e?.cause?.code || e?.cause?.message || "") });
   }
 }
