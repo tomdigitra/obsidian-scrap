@@ -104,6 +104,7 @@ function pump() {
 // 처리 중인 것이 모두 끝나고 화면이 보일 때, 저장할 항목을 하나씩 옵시디언으로 (돌아오면 다음 것)
 function flushOpen() {
   if (document.hidden || active.size || queue.length) return;
+  if (getHistory().some(x => x.status === "saving")) return; // 앞의 저장이 끝날 때까지
   while (pendingOpen.length) {
     const id = pendingOpen.shift();
     const it = getHistory().find(x => x.id === id);
@@ -141,8 +142,10 @@ function openInObsidian(id, auto = false) {
   const it = getHistory().find(x => x.id === id);
   if (!it?.note) return;
   const uri = obsidianUri(it.folder, it.title, it.note, getSettings());
-  updateItem(id, { status: "saving", saveFailed: false });
-  // 옵시디언 앱이 실제로 열려 이 화면이 가려지면 저장된 것으로 표시, 4초 안에 안 열리면 실패로 표시
+  const token = Date.now();
+  updateItem(id, { status: "saving", saveFailed: false, saveToken: token });
+  // 옵시디언 앱이 실제로 열려 이 화면이 가려지면 저장된 것으로 표시.
+  // 크롬이 "옵시디언으로 이동할까요?" 확인 창을 띄울 수 있으므로 넉넉히 90초 기다리고, 그동안 다음 항목은 열지 않음
   const onHide = () => {
     if (!document.hidden) return;
     clearTimeout(timer); document.removeEventListener("visibilitychange", onHide);
@@ -150,9 +153,10 @@ function openInObsidian(id, auto = false) {
   };
   const timer = setTimeout(() => {
     document.removeEventListener("visibilitychange", onHide);
-    if (getHistory().find(x => x.id === id)?.status === "saving") updateItem(id, { status: "ready", saveFailed: true, autoSave: false });
+    const cur = getHistory().find(x => x.id === id);
+    if (cur?.status === "saving" && cur.saveToken === token) updateItem(id, { status: "ready", saveFailed: true, autoSave: false });
     flushOpen(); // 다음 항목
-  }, 4000);
+  }, auto ? 90000 : 8000);
   document.addEventListener("visibilitychange", onHide);
   window.location.href = uri;
 }
@@ -185,7 +189,7 @@ function render() {
           <button class="preview ghost">미리보기</button>
           <button class="del ghost">삭제</button>
         </div>
-        ${it.status === "saving" ? `<div class="state"><span class="spin"></span> 옵시디언 여는 중…</div>` : ""}
+        ${it.status === "saving" ? `<div class="state"><span class="spin"></span> 옵시디언 여는 중… "옵시디언으로 이동" 확인 창이 뜨면 <b>계속</b>을 눌러 주세요.</div>` : ""}
         ${it.status === "saved" ? `<div class="state ok">✓ 옵시디언에 저장됨${it.savedAt ? ` (${new Date(it.savedAt).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })})` : ""}</div>` : ""}
         ${it.saveFailed && it.status === "ready" ? `<div class="state err">✗ 옵시디언이 열리지 않아 저장하지 못했습니다. 버튼을 눌러 다시 저장하세요.</div>` : ""}
         <pre class="pv" hidden>${esc(it.note)}</pre>` : ""}
