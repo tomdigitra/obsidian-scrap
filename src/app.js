@@ -41,7 +41,8 @@ const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const KIND = { article: "뉴스·기사", youtube: "유튜브", other: "기타" };
 
 // ---------- 처리 ----------
-const active = new Set();   // 지금 이 화면에서 처리 중인 항목
+const active = new Map();   // 지금 이 화면에서 처리 중인 항목 → 중단용 AbortController
+let hiddenAt = 0;
 const pendingOpen = [];     // 백그라운드에서 끝나 화면이 다시 보일 때 저장할 항목
 // 네트워크가 끊겨 실패한 경우 (안드로이드가 백그라운드 앱의 통신을 끊을 때 등)
 const isConnErr = e => /connection|network|fetch|load failed|aborted|timed? ?out/i.test(`${e?.name} ${e?.message}`) || e?.constructor?.name === "APIConnectionError";
@@ -58,16 +59,17 @@ async function clip(url, sharedTitle = "", shared = "", retryId = null) {
     setHistory(h);
     render();
   }
-  active.add(id);
+  const ctl = new AbortController();
+  active.set(id, ctl);
   try {
     // 단축주소면 먼저 실제 주소로 풀기 (도우미 서버가 설정된 경우)
     if (isShortLink(url) && s.resolverUrl) {
       try {
-        const r = await (await fetch(`${s.resolverUrl}${s.resolverUrl.includes("?") ? "&" : "?"}url=${encodeURIComponent(url)}`)).json();
+        const r = await (await fetch(`${s.resolverUrl}${s.resolverUrl.includes("?") ? "&" : "?"}url=${encodeURIComponent(url)}`, { signal: ctl.signal })).json();
         if (r.url && /^https?:/.test(r.url)) { url = r.url; if (r.title && !shared) shared = r.title; updateItem(id, { url, title: r.title || url }); }
       } catch { /* 풀지 못하면 그대로 진행 */ }
     }
-    const p = await analyze(url, s, shared);
+    const p = await analyze(url, s, shared, ctl.signal);
     const failed = p.kind !== "youtube" && !p.original && (!!p.fetchError || isShortLink(p.url));
     if (failed) p.folder = s.otherFolder;
     const note = buildNote(p, s);
@@ -77,22 +79,33 @@ async function clip(url, sharedTitle = "", shared = "", retryId = null) {
       else openInObsidian(id, true);
     }
   } catch (e) {
+    if (ctl.signal.aborted) return; // 다시 시작했으므로 무시
     updateItem(id, { status: "error", error: isConnErr(e) ? "연결이 끊겼습니다. 앱을 다시 열면 자동으로 다시 시도합니다." : (e?.message || String(e)), retry: isConnErr(e) });
     if (isConnErr(e) && !document.hidden) setTimeout(resume, 1500);
   } finally {
-    active.delete(id);
+    if (active.get(id) === ctl) active.delete(id);
   }
 }
 
 // 화면이 다시 보이면: 끊겨서 실패한 항목을 자동으로 다시 처리하고, 백그라운드에서 끝난 항목은 저장
 function resume() {
-  if (document.hidden) return;
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  // 백그라운드에 있던 동안 멈춰 버린 요청은 끊고 처음부터 다시
+  if (hiddenAt && Date.now() - hiddenAt > 5000) {
+    for (const [id, ctl] of [...active]) {
+      active.delete(id); ctl.abort();
+      const it = getHistory().find(x => x.id === id);
+      if (it) clip(it.url, it.title, it.shared || "", id);
+    }
+  }
+  hiddenAt = 0;
   const id = pendingOpen.shift();
   if (id) { pendingOpen.length = 0; openInObsidian(id, true); return; } // 한 번에 하나만 옵시디언으로
   for (const it of getHistory()) {
     if (active.has(it.id)) continue;
     const stuck = it.status === "working"; // 이전에 앱이 닫히며 멈춘 항목
-    if ((it.status === "error" && it.retry) || stuck) {
+    const connFail = it.status === "error" && (it.retry || (it.retry === undefined && /connection|network|fetch/i.test(it.error || "")));
+    if (connFail || stuck) {
       if ((it.tries || 1) >= 4) { if (stuck) updateItem(it.id, { status: "error", error: "여러 번 시도했지만 연결이 끊겼습니다. 다시 시도를 눌러 주세요.", retry: false }); continue; }
       clip(it.url, it.title, it.shared || "", it.id);
     }
@@ -209,4 +222,10 @@ function handleShare() {
 render();
 handleShare();
 resume(); // 앱이 닫혀 멈췄거나 연결이 끊긴 항목 이어서 처리
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+  // 새 버전이 올라오면 처리 중인 것이 없을 때 자동으로 새로 고침
+  let reloading = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (!reloading && !active.size) { reloading = true; location.reload(); } });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) navigator.serviceWorker.getRegistration().then(r => r?.update()).catch(() => {}); });
+}

@@ -97,7 +97,7 @@ const TOOL_VARIANTS = [
   { tools: [{ type: "web_fetch_20260318", name: "web_fetch", max_uses: 3, max_content_tokens: 60000 }, { type: "web_search_20260318", name: "web_search", max_uses: 2 }], betas: [] },
 ];
 
-async function askClaude(s, url, kindHint, shared, page) {
+async function askClaude(s, url, kindHint, shared, page, signal) {
   const client = new Anthropic({ apiKey: s.apiKey, dangerouslyAllowBrowser: true, maxRetries: 2 });
   const supportsFallback = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-opus-5", "claude-fable-5-1"].includes(s.model);
   let lastErr;
@@ -115,7 +115,7 @@ async function askClaude(s, url, kindHint, shared, page) {
         };
         if (!params.betas.length) delete params.betas;
         if (!params.tools.length) delete params.tools;
-        const res = await client.beta.messages.stream(params).finalMessage();
+        const res = await client.beta.messages.stream(params, { signal }).finalMessage();
         content.push(...res.content);
         if (res.stop_reason === "pause_turn") { messages.push({ role: "assistant", content: res.content }); continue; }
         if (res.stop_reason === "refusal") throw new Error("모델이 이 페이지의 요약을 거절했습니다.");
@@ -145,24 +145,24 @@ function fetchedDocument(content) {
 }
 
 // Vercel 도우미가 일반 브라우저처럼 페이지를 열어 본문만 뽑아 줌 (PC 확장과 같은 방식)
-async function readPage(url, s) {
+async function readPage(url, s, signal) {
   if (!s.resolverUrl) return null;
   const api = s.resolverUrl.replace(/\/resolve\/?$/, "/read");
   try {
-    const r = await (await fetch(`${api}?url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(20000) })).json();
+    const r = await (await fetch(`${api}?url=${encodeURIComponent(url)}`, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000) })).json();
     if (!r.markdown || r.markdown.replace(/\s+/g, "").length < 200) return null;
     // 본문 맨 앞에 제목이 또 있으면 뺌
     r.markdown = r.markdown.replace(/^#{1,3} (.+)\n+/, (m, t) => (t.trim() === String(r.title).trim() ? "" : m));
     return r;
-  } catch { return null; }
+  } catch (e) { if (signal?.aborted) throw e; return null; }
 }
 
-export async function analyze(url, s, shared = "") {
+export async function analyze(url, s, shared = "", signal) {
   if (!s.apiKey) throw new Error("설정에 Claude API 키를 넣어 주세요.");
   const ytId = youtubeId(url);
-  const page = ytId ? null : await readPage(url, s);
+  const page = ytId ? null : await readPage(url, s, signal);
   if (page?.url) url = page.url;
-  const content = await askClaude(s, url, ytId ? "youtube" : "", shared, page);
+  const content = await askClaude(s, url, ytId ? "youtube" : "", shared, page, signal);
   const text = content.filter(b => b.type === "text").map(b => b.text).join("\n");
   const r = parseJson(text.replace(/<article>[\s\S]*$/, ""));
   const am = text.match(/<article>([\s\S]*?)(<\/article>|$)/);
