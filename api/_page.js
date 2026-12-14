@@ -30,7 +30,7 @@ async function getHtml(url) {
   const r = await fetch(url, {
     redirect: "follow",
     headers: { "User-Agent": UA, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8", "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.8" },
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(12000),
   });
   const buf = Buffer.from(await r.arrayBuffer()).subarray(0, 3_000_000);
   let charset = pick(r.headers.get("content-type") || "", /charset=([\w-]+)/i);
