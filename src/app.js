@@ -41,15 +41,18 @@ const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const KIND = { article: "뉴스·기사", youtube: "유튜브", other: "기타" };
 
 // ---------- 처리 ----------
-const active = new Map();   // 지금 이 화면에서 처리 중인 항목 → 중단용 AbortController
+const active = new Map();   // 지금 처리 중인 항목 → 중단용 AbortController
+const queue = [];           // 다시 처리할 차례를 기다리는 항목
+const pendingOpen = [];     // 정리가 끝나 옵시디언에 저장할 차례를 기다리는 항목 (자동 저장)
+const MAX_PARALLEL = 2, MAX_TRIES = 4;
 let hiddenAt = 0;
-const pendingOpen = [];     // 백그라운드에서 끝나 화면이 다시 보일 때 저장할 항목
-// 네트워크가 끊겨 실패한 경우 (안드로이드가 백그라운드 앱의 통신을 끊을 때 등)
+// 다시 시도하면 될 실패: 연결 끊김(백그라운드 등), 요청이 몰림(429), 서버 혼잡(5xx)
 const isConnErr = e => /connection|network|fetch|load failed|aborted|timed? ?out/i.test(`${e?.name} ${e?.message}`) || e?.constructor?.name === "APIConnectionError";
+const isRetryable = e => isConnErr(e) || e?.status === 429 || e?.status >= 500 || /overloaded|rate.?limit/i.test(e?.message || "");
 
 async function clip(url, sharedTitle = "", shared = "", retryId = null) {
   const s = getSettings();
-  const id = retryId || Date.now().toString(36);
+  const id = retryId || Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
   if (retryId) {
     const it = getHistory().find(x => x.id === id);
     updateItem(id, { status: "working", error: "", tries: (it?.tries || 0) + 1, at: new Date().toISOString() });
@@ -67,58 +70,90 @@ async function clip(url, sharedTitle = "", shared = "", retryId = null) {
       try {
         const r = await (await fetch(`${s.resolverUrl}${s.resolverUrl.includes("?") ? "&" : "?"}url=${encodeURIComponent(url)}`, { signal: ctl.signal })).json();
         if (r.url && /^https?:/.test(r.url)) { url = r.url; if (r.title && !shared) shared = r.title; updateItem(id, { url, title: r.title || url }); }
-      } catch { /* 풀지 못하면 그대로 진행 */ }
+      } catch { if (ctl.signal.aborted) return; /* 풀지 못하면 그대로 진행 */ }
     }
     const p = await analyze(url, s, shared, ctl.signal);
+    if (ctl.signal.aborted) return;
     const failed = p.kind !== "youtube" && !p.original && (!!p.fetchError || isShortLink(p.url));
     if (failed) p.folder = s.otherFolder;
     const note = buildNote(p, s);
-    updateItem(id, { status: "ready", url: p.url, title: p.title, kind: p.kind, folder: p.folder, note, oneLine: failed ? "" : p.one_line, warn: p.fetchError || "", failed, retry: false });
-    if (getSettings().autoOpen && !failed) {
-      if (document.hidden) pendingOpen.push(id); // 화면이 보일 때 저장
-      else openInObsidian(id, true);
-    }
+    updateItem(id, { status: "ready", url: p.url, title: p.title, kind: p.kind, folder: p.folder, note, oneLine: failed ? "" : p.one_line, warn: p.fetchError || "", failed, retry: false, autoSave: getSettings().autoOpen && !failed });
+    if (getSettings().autoOpen && !failed) pendingOpen.push(id);
   } catch (e) {
     if (ctl.signal.aborted) return; // 다시 시작했으므로 무시
-    updateItem(id, { status: "error", error: isConnErr(e) ? "연결이 끊겼습니다. 앱을 다시 열면 자동으로 다시 시도합니다." : (e?.message || String(e)), retry: isConnErr(e) });
-    if (isConnErr(e) && !document.hidden) setTimeout(resume, 1500);
+    const retry = isRetryable(e);
+    updateItem(id, { status: "error", error: retry ? "연결이 끊겼거나 서버가 바빴습니다. 자동으로 다시 시도합니다." : (e?.message || String(e)), retry });
+    if (retry && !document.hidden) setTimeout(resume, 3000);
   } finally {
     if (active.get(id) === ctl) active.delete(id);
+    pump();
+    flushOpen();
   }
 }
 
-// 화면이 다시 보이면: 끊겨서 실패한 항목을 자동으로 다시 처리하고, 백그라운드에서 끝난 항목은 저장
+// 대기 중인 항목을 동시에 MAX_PARALLEL개까지 처리
+function pump() {
+  if (document.hidden) return;
+  while (active.size < MAX_PARALLEL && queue.length) {
+    const next = queue.shift();
+    const it = getHistory().find(x => x.id === next);
+    if (it && !active.has(it.id)) clip(it.url, it.title, it.shared || "", it.id);
+  }
+}
+
+// 처리 중인 것이 모두 끝나고 화면이 보일 때, 저장할 항목을 하나씩 옵시디언으로 (돌아오면 다음 것)
+function flushOpen() {
+  if (document.hidden || active.size || queue.length) return;
+  while (pendingOpen.length) {
+    const id = pendingOpen.shift();
+    const it = getHistory().find(x => x.id === id);
+    if (it?.status === "ready") { openInObsidian(id, true); return; }
+  }
+}
+
+// 화면이 다시 보이면: 멈춘 요청과 실패한 항목을 모두 다시 처리하고, 끝난 항목은 차례로 저장
 function resume() {
-  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (document.hidden) { if (!hiddenAt) hiddenAt = Date.now(); return; }
   // 백그라운드에 있던 동안 멈춰 버린 요청은 끊고 처음부터 다시
   if (hiddenAt && Date.now() - hiddenAt > 5000) {
     for (const [id, ctl] of [...active]) {
       active.delete(id); ctl.abort();
-      const it = getHistory().find(x => x.id === id);
-      if (it) clip(it.url, it.title, it.shared || "", id);
+      updateItem(id, { status: "error", error: "다시 시도하는 중…", retry: true });
     }
   }
   hiddenAt = 0;
-  const id = pendingOpen.shift();
-  if (id) { pendingOpen.length = 0; openInObsidian(id, true); return; } // 한 번에 하나만 옵시디언으로
   for (const it of getHistory()) {
-    if (active.has(it.id)) continue;
-    const stuck = it.status === "working"; // 이전에 앱이 닫히며 멈춘 항목
-    const connFail = it.status === "error" && (it.retry || (it.retry === undefined && /connection|network|fetch/i.test(it.error || "")));
-    if (connFail || stuck) {
-      if ((it.tries || 1) >= 4) { if (stuck) updateItem(it.id, { status: "error", error: "여러 번 시도했지만 연결이 끊겼습니다. 다시 시도를 눌러 주세요.", retry: false }); continue; }
-      clip(it.url, it.title, it.shared || "", it.id);
-    }
+    if (it.status === "ready" && it.autoSave && !pendingOpen.includes(it.id)) pendingOpen.push(it.id); // 앱이 닫혀 저장 못 한 것
+    if (active.has(it.id) || queue.includes(it.id)) continue;
+    const stuck = it.status === "working"; // 앱이 닫히며 멈춘 항목
+    const failed = it.status === "error" && (it.retry || (it.retry === undefined && /connection|network|fetch/i.test(it.error || "")));
+    if (!stuck && !failed) continue;
+    if ((it.tries || 1) >= MAX_TRIES) { updateItem(it.id, { status: "error", error: "여러 번 시도했지만 실패했습니다. 다시 시도를 눌러 주세요.", retry: false }); continue; }
+    queue.push(it.id);
   }
+  pump();
+  flushOpen();
 }
 document.addEventListener("visibilitychange", resume);
 
 function openInObsidian(id, auto = false) {
+  const i = pendingOpen.indexOf(id); if (i >= 0) pendingOpen.splice(i, 1);
   const it = getHistory().find(x => x.id === id);
   if (!it?.note) return;
   const uri = obsidianUri(it.folder, it.title, it.note, getSettings());
-  updateItem(id, { status: "saved" });
-  // 자동 열기는 브라우저가 막을 수 있음 → 그 경우 버튼으로 저장
+  updateItem(id, { status: "saving", saveFailed: false });
+  // 옵시디언 앱이 실제로 열려 이 화면이 가려지면 저장된 것으로 표시, 4초 안에 안 열리면 실패로 표시
+  const onHide = () => {
+    if (!document.hidden) return;
+    clearTimeout(timer); document.removeEventListener("visibilitychange", onHide);
+    updateItem(id, { status: "saved", savedAt: new Date().toISOString(), autoSave: false });
+  };
+  const timer = setTimeout(() => {
+    document.removeEventListener("visibilitychange", onHide);
+    if (getHistory().find(x => x.id === id)?.status === "saving") updateItem(id, { status: "ready", saveFailed: true, autoSave: false });
+    flushOpen(); // 다음 항목
+  }, 4000);
+  document.addEventListener("visibilitychange", onHide);
   window.location.href = uri;
 }
 
@@ -139,18 +174,20 @@ function render() {
       <div class="url">${esc(it.url)}</div>
       ${it.status === "working" ? `<div class="state"><span class="spin"></span> 읽고 정리하는 중… (1~2분)</div>` : ""}
       ${it.status === "error" ? `<div class="state err">실패: ${esc(it.error)}</div><button class="retry">다시 시도</button> <button class="del ghost">삭제</button>` : ""}
-      ${it.status === "ready" || it.status === "saved" ? `
+      ${["ready", "saved", "saving"].includes(it.status) ? `
         <div class="meta">${esc(KIND[it.kind] || "")}${it.failed ? "" : it.warn ? ` · <span class="err">원문 일부 못 가져옴</span>` : ""}</div>
         ${it.failed ? `<div class="state err">이 페이지 내용을 읽지 못했습니다. 크롬에서 기사를 열어 크롬의 공유 버튼으로 다시 보내 보세요. (그래도 링크만 저장하려면 아래 버튼)</div>` : ""}
         ${it.oneLine ? `<div class="one">${esc(it.oneLine)}</div>` : ""}
         <label class="fl">저장 폴더 <select class="folder">${folderOptions(it, s)}</select></label>
-        ${it.status === "ready" ? `<div class="state ok">정리가 끝났습니다. 폴더를 확인하고 저장을 누르세요.</div>` : ""}
+        ${it.status === "ready" && !it.saveFailed ? `<div class="state ok">${it.autoSave ? "정리 끝. 곧 옵시디언에 저장합니다." : "정리가 끝났습니다. 폴더를 확인하고 저장을 누르세요."}</div>` : ""}
         <div class="row">
-          <button class="save">${it.status === "saved" ? "다시 저장" : "옵시디언에 저장"}</button>
+          <button class="save">${it.status === "saved" ? "다시 저장" : it.saveFailed ? "다시 저장 시도" : "옵시디언에 저장"}</button>
           <button class="preview ghost">미리보기</button>
           <button class="del ghost">삭제</button>
         </div>
-        ${it.status === "saved" ? `<div class="state ok">옵시디언으로 보냈습니다.</div>` : ""}
+        ${it.status === "saving" ? `<div class="state"><span class="spin"></span> 옵시디언 여는 중…</div>` : ""}
+        ${it.status === "saved" ? `<div class="state ok">✓ 옵시디언에 저장됨${it.savedAt ? ` (${new Date(it.savedAt).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })})` : ""}</div>` : ""}
+        ${it.saveFailed && it.status === "ready" ? `<div class="state err">✗ 옵시디언이 열리지 않아 저장하지 못했습니다. 버튼을 눌러 다시 저장하세요.</div>` : ""}
         <pre class="pv" hidden>${esc(it.note)}</pre>` : ""}
     </li>`).join("") : `<li class="empty">아직 스크랩한 글이 없습니다.<br>크롬에서 기사를 보다가 <b>공유 → 옵시디언 스크랩</b>을 눌러 보세요.</li>`;
 }
@@ -219,6 +256,8 @@ function handleShare() {
   else alert("공유된 내용에서 링크를 찾지 못했습니다.");
 }
 
+// 저장 중에 앱이 닫힌 항목은 저장 여부를 알 수 없으므로 실패로 표시
+setHistory(getHistory().map(x => (x.status === "saving" ? { ...x, status: "ready", saveFailed: true, autoSave: false } : x)));
 render();
 handleShare();
 resume(); // 앱이 닫혀 멈췄거나 연결이 끊긴 항목 이어서 처리
