@@ -41,13 +41,24 @@ const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const KIND = { article: "뉴스·기사", youtube: "유튜브", other: "기타" };
 
 // ---------- 처리 ----------
-async function clip(url, sharedTitle = "", shared = "") {
+const active = new Set();   // 지금 이 화면에서 처리 중인 항목
+const pendingOpen = [];     // 백그라운드에서 끝나 화면이 다시 보일 때 저장할 항목
+// 네트워크가 끊겨 실패한 경우 (안드로이드가 백그라운드 앱의 통신을 끊을 때 등)
+const isConnErr = e => /connection|network|fetch|load failed|aborted|timed? ?out/i.test(`${e?.name} ${e?.message}`) || e?.constructor?.name === "APIConnectionError";
+
+async function clip(url, sharedTitle = "", shared = "", retryId = null) {
   const s = getSettings();
-  const id = Date.now().toString(36);
-  const h = getHistory();
-  h.unshift({ id, url, shared, title: sharedTitle || url, status: "working", at: new Date().toISOString() });
-  setHistory(h);
-  render();
+  const id = retryId || Date.now().toString(36);
+  if (retryId) {
+    const it = getHistory().find(x => x.id === id);
+    updateItem(id, { status: "working", error: "", tries: (it?.tries || 0) + 1, at: new Date().toISOString() });
+  } else {
+    const h = getHistory();
+    h.unshift({ id, url, shared, title: sharedTitle || url, status: "working", tries: 1, at: new Date().toISOString() });
+    setHistory(h);
+    render();
+  }
+  active.add(id);
   try {
     // 단축주소면 먼저 실제 주소로 풀기 (도우미 서버가 설정된 경우)
     if (isShortLink(url) && s.resolverUrl) {
@@ -60,12 +71,34 @@ async function clip(url, sharedTitle = "", shared = "") {
     const failed = p.kind !== "youtube" && !p.original && (!!p.fetchError || isShortLink(p.url));
     if (failed) p.folder = s.otherFolder;
     const note = buildNote(p, s);
-    updateItem(id, { status: "ready", url: p.url, title: p.title, kind: p.kind, folder: p.folder, note, oneLine: failed ? "" : p.one_line, warn: p.fetchError || "", failed });
-    if (s.autoOpen && !failed) openInObsidian(id, true);
+    updateItem(id, { status: "ready", url: p.url, title: p.title, kind: p.kind, folder: p.folder, note, oneLine: failed ? "" : p.one_line, warn: p.fetchError || "", failed, retry: false });
+    if (getSettings().autoOpen && !failed) {
+      if (document.hidden) pendingOpen.push(id); // 화면이 보일 때 저장
+      else openInObsidian(id, true);
+    }
   } catch (e) {
-    updateItem(id, { status: "error", error: e?.message || String(e) });
+    updateItem(id, { status: "error", error: isConnErr(e) ? "연결이 끊겼습니다. 앱을 다시 열면 자동으로 다시 시도합니다." : (e?.message || String(e)), retry: isConnErr(e) });
+    if (isConnErr(e) && !document.hidden) setTimeout(resume, 1500);
+  } finally {
+    active.delete(id);
   }
 }
+
+// 화면이 다시 보이면: 끊겨서 실패한 항목을 자동으로 다시 처리하고, 백그라운드에서 끝난 항목은 저장
+function resume() {
+  if (document.hidden) return;
+  const id = pendingOpen.shift();
+  if (id) { pendingOpen.length = 0; openInObsidian(id, true); return; } // 한 번에 하나만 옵시디언으로
+  for (const it of getHistory()) {
+    if (active.has(it.id)) continue;
+    const stuck = it.status === "working"; // 이전에 앱이 닫히며 멈춘 항목
+    if ((it.status === "error" && it.retry) || stuck) {
+      if ((it.tries || 1) >= 4) { if (stuck) updateItem(it.id, { status: "error", error: "여러 번 시도했지만 연결이 끊겼습니다. 다시 시도를 눌러 주세요.", retry: false }); continue; }
+      clip(it.url, it.title, it.shared || "", it.id);
+    }
+  }
+}
+document.addEventListener("visibilitychange", resume);
 
 function openInObsidian(id, auto = false) {
   const it = getHistory().find(x => x.id === id);
@@ -115,7 +148,7 @@ $("#list").addEventListener("click", e => {
   if (e.target.matches(".save")) openInObsidian(id);
   else if (e.target.matches(".preview")) { const pv = li.querySelector(".pv"); pv.hidden = !pv.hidden; }
   else if (e.target.matches(".del")) { setHistory(getHistory().filter(x => x.id !== id)); render(); }
-  else if (e.target.matches(".retry")) { const it = getHistory().find(x => x.id === id); setHistory(getHistory().filter(x => x.id !== id)); clip(it.url, it.title, it.shared || ""); }
+  else if (e.target.matches(".retry")) { const it = getHistory().find(x => x.id === id); updateItem(id, { tries: 0 }); clip(it.url, it.title, it.shared || "", id); }
 });
 $("#list").addEventListener("change", e => {
   if (e.target.matches(".folder")) updateItem(e.target.closest("li.item").dataset.id, { folder: e.target.value });
@@ -173,8 +206,7 @@ function handleShare() {
   else alert("공유된 내용에서 링크를 찾지 못했습니다.");
 }
 
-// 처리 도중 앱이 닫혀 멈춘 항목 정리
-setHistory(getHistory().map(x => (x.status === "working" && Date.now() - Date.parse(x.at) > 5 * 60000 ? { ...x, status: "error", error: "처리 중 앱이 닫혔습니다." } : x)));
 render();
 handleShare();
+resume(); // 앱이 닫혀 멈췄거나 연결이 끊긴 항목 이어서 처리
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

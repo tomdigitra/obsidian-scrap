@@ -74,9 +74,10 @@ ${page ? "" : "페이지를 읽지 못했다면 error 에 이유를 적고, "} $
 출력 순서 (설명이나 인사말 없이):
 1. 먼저 아래 형식의 JSON 코드 블록 하나:
 \`\`\`json
-{"kind":"", "folder":"", "title":"", "author":"", "site":"", "published":"", "one_line":"", "key_points":[], "keywords":[], "overview":"", "sections":[], "channel":"", "description":"", "final_url":"", "error":""}
+{"kind":"", "folder":"", "title":"", "author":"", "site":"", "published":"", "one_line":"", "key_points":[], "keywords":[], "overview":"", "sections":[], "channel":"", "description":"", "final_url":"", "junk_lines":[], "error":""}
 \`\`\`
-${kindHint === "youtube" || !s.cleanOriginal ? "" : `2. 그다음 기사 본문을 <article> 와 </article> 사이에 마크다운으로 옮겨 적으세요.
+${page && s.cleanOriginal ? `2. JSON의 junk_lines 에, 위 <page> 본문 중 기사 내용이 아닌 줄을 글자 그대로 최대 40개 적으세요: 광고·광고 문구, 메뉴, 로그인·구독·앱 설치 안내, 공유 버튼 글자, "관련 기사"·"많이 본 뉴스" 등 추천 목록, 댓글, 기자 이메일·연락처, 저작권·무단전재 금지 문구, "원본보기" 같은 버튼 글자. 기사 문장과 사진·사진 설명은 넣지 마세요. 없으면 빈 배열.` : ""}
+${kindHint === "youtube" || !s.cleanOriginal || page ? "" : `2. 그다음 기사 본문을 <article> 와 </article> 사이에 마크다운으로 옮겨 적으세요.
    - 요약하거나 고쳐 쓰지 말고 본문 문장을 원래 순서대로 그대로 옮기세요. 본문 속 소제목·목록·표·인용은 마크다운으로 살리고, 본문 사진은 ![설명](이미지주소) 로 남기세요.
    - 빼야 할 것: 광고와 광고 문구, 사이트 메뉴·검색창, 로그인·구독·앱 설치 안내, 공유 버튼 글자, "관련 기사"·"많이 본 뉴스"·추천 목록, 댓글, 기자 이메일·연락처, 저작권·무단전재 금지 문구, 페이지 하단 정보.
    - 기사 제목은 다시 쓰지 마세요.
@@ -179,11 +180,18 @@ export async function analyze(url, s, shared = "") {
     key_points: arr(r.key_points), keywords: arr(r.keywords),
     sections: arr(r.sections).filter(x => Number.isFinite(x?.start_seconds) && x.start_seconds >= 0).sort((a, b) => a.start_seconds - b.start_seconds),
     channel: r.channel || "", description: r.description || "",
-    original: kind === "youtube" ? "" : (clean || page?.markdown || doc.text),
+    original: kind === "youtube" ? "" : (clean || (page ? dropJunk(page.markdown, r.junk_lines) : doc.text)),
     fetchError: page ? "" : (r.error || doc.error || ""),
   };
 }
 const arr = v => (Array.isArray(v) ? v : []);
+// Claude가 고른 "기사 아닌 줄"을 본문에서 뺌 (줄 전체가 같을 때만)
+const norm = t => String(t).replace(/[\s*_#>\-|]+/g, "").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1");
+function dropJunk(md, junk) {
+  const set = new Set(arr(junk).map(norm).filter(x => x.length >= 2));
+  if (!set.size) return md;
+  return md.split("\n").filter(l => !set.has(norm(l))).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
 const safeHost = u => { try { return new URL(u).hostname; } catch { return ""; } };
 
 // ---------- 노트 (확장과 같은 모양) ----------
