@@ -38,11 +38,13 @@ export default async function handler(req, res) {
   if (!R_URL || !R_TOKEN) return res.status(200).json({ error: "보관함 저장소(Upstash)가 아직 연결되지 않았습니다.", envNames: Object.keys(process.env).filter(k => /KV|REDIS|UPSTASH/.test(k)), region: process.env.VERCEL_REGION || "", env: process.env.VERCEL_ENV || "" });
 
   const body = typeof req.body === "string" ? parse(req.body) || {} : req.body || {};
-  const t = String(req.query.t || body.t || "");
-  if (t.length < 16) return res.status(200).json({ error: "보관함 코드가 없거나 너무 짧습니다." });
+  const q = Object.fromEntries(new URL(req.url || "/", "http://x").searchParams);
+  Object.assign(q, req.query || {});
+  const t = String(q.t || body.t || "");
+  if (t.length < 16) return res.status(200).json({ error: "보관함 코드가 없거나 너무 짧습니다.", got: Object.keys(q), len: t.length });
   const ns = createHash("sha256").update(t).digest("hex").slice(0, 24);
   const Q = `inbox:${ns}`, P = `proc:${ns}`, S = `status:${ns}`;
-  const action = String(req.query.action || body.action || "");
+  const action = String(q.action || body.action || "");
   const now = Date.now();
 
   try {
@@ -93,7 +95,7 @@ export default async function handler(req, res) {
     }
 
     if (action === "status") {
-      const ids = String(req.query.ids || body.ids || "").split(",").map(s => s.trim()).filter(Boolean).slice(0, 50);
+      const ids = String(q.ids || body.ids || "").split(",").map(s => s.trim()).filter(Boolean).slice(0, 50);
       if (!ids.length) return res.status(200).json({ ok: true, status: {} });
       const [vals, [len]] = [...(await redis(["HMGET", S, ...ids])).slice(0, 1), await redis(["LLEN", Q])];
       const status = {};
