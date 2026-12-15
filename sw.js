@@ -1,5 +1,5 @@
 // 앱 화면을 저장해 두어 빨리 열리도록 함 (네트워크 우선, 실패 시 저장본)
-const CACHE = "clipper-v15";
+const CACHE = "clipper-v16";
 const FILES = ["./", "index.html", "app.js", "style.css", "manifest.webmanifest", "icons/icon-192.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))); self.clients.claim(); });

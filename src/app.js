@@ -37,6 +37,7 @@ const getHistory = () => JSON.parse(localStorage.getItem(H_KEY) || "[]");
 function setHistory(h) {
   // 용량 초과 시 오래된 항목부터 버림
   h = h.slice(0, 30);
+  if (!h.length) { localStorage.setItem(H_KEY, "[]"); return; }
   while (h.length) { try { localStorage.setItem(H_KEY, JSON.stringify(h)); return; } catch { h.pop(); } }
 }
 function updateItem(id, patch) {
