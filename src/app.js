@@ -11,6 +11,9 @@ const DEFAULTS = {
   cleanOriginal: true,
   autoOpen: false,
   resolverUrl: "https://obsidian-scrap-vfm3.vercel.app/api/resolve",
+  inboxEnabled: false,
+  inboxUrl: "https://obsidian-scrap-vfm3.vercel.app/api/inbox",
+  inboxToken: "",
   otherFolder: "00 Inbox",
   articleFolders: ["61 News Scrap/0 ITAD 및 환경", "61 News Scrap/1 정치 경제 사회", "61 News Scrap/2 과학 기술", "61 News Scrap/3 건강", "61 News Scrap/8 스포츠 예능", "61 News Scrap/9 기타"],
   youtubeFolders: ["45 Youtube Clipping/0 How to", "45 Youtube Clipping/1 Need to Study", "45 Youtube Clipping/2 Fun and Joy", "45 Youtube Clipping/3 Useful Info"],
@@ -19,6 +22,12 @@ const S_KEY = "clipper.settings", H_KEY = "clipper.history";
 const getSettings = () => {
   const s = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(S_KEY) || "{}") };
   if (!s.resolverUrl) s.resolverUrl = DEFAULTS.resolverUrl;
+  if (!s.inboxUrl) s.inboxUrl = DEFAULTS.inboxUrl;
+  if (!s.inboxToken) { // 보관함 코드: 처음 한 번 무작위로 만듦
+    const b = crypto.getRandomValues(new Uint8Array(18));
+    s.inboxToken = btoa(String.fromCharCode(...b)).replace(/[+/=]/g, c => ({ "+": "-", "/": "_", "=": "" }[c]));
+    localStorage.setItem(S_KEY, JSON.stringify(s));
+  }
   if (!s.v2) { s.autoOpen = false; s.v2 = true; localStorage.setItem(S_KEY, JSON.stringify(s)); } // 저장은 버튼을 눌렀을 때만 (한 번 정리)
   if (!s.otherFolder || s.otherFolder === "Inbox") s.otherFolder = DEFAULTS.otherFolder; // 예전 기본값 정리
   return s;
@@ -65,6 +74,15 @@ async function clip(url, sharedTitle = "", shared = "", retryId = null) {
   const ctl = new AbortController();
   active.set(id, ctl);
   try {
+    // 보관함 방식: 링크만 넣고 끝 (정리·저장은 옵시디언 플러그인이 함)
+    if (s.inboxEnabled) {
+      const r = await (await fetch(s.inboxUrl, { method: "POST", headers: { "Content-Type": "application/json" }, signal: ctl.signal,
+        body: JSON.stringify({ t: s.inboxToken, action: "add", id, url, shared, title: sharedTitle && sharedTitle !== url ? sharedTitle : "" }) })).json();
+      if (r.error) throw Object.assign(new Error(r.error), { status: 400 });
+      updateItem(id, { status: "queued", remote: true, retry: false, error: "" });
+      setTimeout(pollInbox, 15000);
+      return;
+    }
     // 단축주소면 먼저 실제 주소로 풀기 (도우미 서버가 설정된 경우)
     if (isShortLink(url) && s.resolverUrl) {
       try {
@@ -137,6 +155,27 @@ function resume() {
 }
 document.addEventListener("visibilitychange", resume);
 
+// 보관함에 넣은 항목이 옵시디언에 저장됐는지 확인
+let polling = false;
+async function pollInbox() {
+  const s = getSettings();
+  const ids = getHistory().filter(x => x.remote && ["queued", "remoteWorking"].includes(x.status)).map(x => x.id);
+  if (!ids.length || polling || document.hidden) return;
+  polling = true;
+  try {
+    const r = await (await fetch(`${s.inboxUrl}?t=${encodeURIComponent(s.inboxToken)}&action=status&ids=${ids.join(",")}`)).json();
+    for (const [id, st] of Object.entries(r.status || {})) {
+      if (st.state === "working") updateItem(id, { status: "remoteWorking", device: st.device });
+      else if (st.state === "saved") updateItem(id, { status: "saved", savedAt: new Date(st.at).toISOString(), path: st.path, device: st.device, title: st.title || undefined, warn: st.warn || "" });
+      else if (st.state === "failed") updateItem(id, { status: "error", error: `옵시디언(${st.device})에서 실패: ${st.error}`, retry: false });
+      else if (st.state === "queued" && st.note) updateItem(id, { status: "queued", note: st.note });
+    }
+  } catch { /* 다음에 다시 */ }
+  polling = false;
+}
+setInterval(pollInbox, 15000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) pollInbox(); });
+
 function openInObsidian(id, auto = false) {
   const i = pendingOpen.indexOf(id); if (i >= 0) pendingOpen.splice(i, 1);
   const it = getHistory().find(x => x.id === id);
@@ -170,15 +209,18 @@ function folderOptions(it, s) {
 
 function render() {
   const s = getSettings();
-  $("#nokey").hidden = !!s.apiKey;
+  $("#nokey").hidden = !!s.apiKey || s.inboxEnabled;
   const h = getHistory();
   $("#list").innerHTML = h.length ? h.map(it => `
     <li class="item ${it.status}" data-id="${it.id}">
       <div class="title">${esc(it.title)}</div>
       <div class="url">${esc(it.url)}</div>
-      ${it.status === "working" ? `<div class="state"><span class="spin"></span> 읽고 정리하는 중… (1~2분)</div>` : ""}
+      ${it.status === "working" ? `<div class="state"><span class="spin"></span> ${getSettings().inboxEnabled ? "보관함에 넣는 중…" : "읽고 정리하는 중… (20~30초)"}</div>` : ""}
+      ${it.status === "queued" ? `<div class="state">📥 보관함에 넣었습니다. 옵시디언이 켜진 기기가 가져가 저장합니다. 이 앱은 닫아도 됩니다.</div><button class="del ghost">삭제</button>` : ""}
+      ${it.status === "remoteWorking" ? `<div class="state"><span class="spin"></span> ${esc(it.device || "옵시디언")}에서 정리하는 중…</div>` : ""}
+      ${it.status === "saved" && it.remote ? `<div class="state ok">✓ ${esc(it.device || "옵시디언")}에서 저장됨${it.savedAt ? ` (${new Date(it.savedAt).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })})` : ""}<br><small>${esc(it.path || "")}</small>${it.warn ? `<br><span class="err">${esc(it.warn)}</span>` : ""}</div><button class="del ghost">삭제</button>` : ""}
       ${it.status === "error" ? `<div class="state err">실패: ${esc(it.error)}</div><button class="retry">다시 시도</button> <button class="del ghost">삭제</button>` : ""}
-      ${["ready", "saved", "saving"].includes(it.status) ? `
+      ${["ready", "saved", "saving"].includes(it.status) && !it.remote ? `
         <div class="meta">${esc(KIND[it.kind] || "")}${it.failed ? "" : it.warn ? ` · <span class="err">원문 일부 못 가져옴</span>` : ""}</div>
         ${it.failed ? `<div class="state err">이 페이지 내용을 읽지 못했습니다. 크롬에서 기사를 열어 크롬의 공유 버튼으로 다시 보내 보세요. (그래도 링크만 저장하려면 아래 버튼)</div>` : ""}
         ${it.oneLine ? `<div class="one">${esc(it.oneLine)}</div>` : ""}
@@ -227,9 +269,12 @@ function openSettings() {
   $("#s_includeOriginal").checked = s.includeOriginal;
   $("#s_autoOpen").checked = s.autoOpen;
   $("#s_cleanOriginal").checked = s.cleanOriginal;
+  $("#s_inboxEnabled").checked = s.inboxEnabled;
+  $("#s_inboxToken").value = s.inboxToken;
   $("#settings").hidden = false; $("#main").hidden = true;
 }
 $("#openSettings").onclick = openSettings;
+$("#copyToken").onclick = async e => { e.preventDefault(); try { await navigator.clipboard.writeText(getSettings().inboxToken); $("#copyToken").textContent = "복사됨"; } catch { $("#s_inboxToken").select(); } };
 $("#nokeyBtn").onclick = openSettings;
 $("#closeSettings").onclick = () => { $("#settings").hidden = true; $("#main").hidden = false; };
 $("#settingsForm").addEventListener("submit", e => {
@@ -242,6 +287,7 @@ $("#settingsForm").addEventListener("submit", e => {
   s.includeOriginal = $("#s_includeOriginal").checked;
   s.autoOpen = $("#s_autoOpen").checked;
   s.cleanOriginal = $("#s_cleanOriginal").checked;
+  s.inboxEnabled = $("#s_inboxEnabled").checked;
   if (!s.model) s.model = DEFAULTS.model;
   setSettings(s);
   $("#settings").hidden = true; $("#main").hidden = false;

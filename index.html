@@ -20,6 +20,12 @@
 <section id="settings" hidden>
   <header><h1>설정</h1><button id="closeSettings" class="ghost">닫기</button></header>
   <form id="settingsForm">
+    <fieldset class="box">
+      <legend>보관함으로 보내기 (완전 자동)</legend>
+      <label class="chk"><input id="s_inboxEnabled" type="checkbox"> 링크를 보관함에 넣고, 옵시디언 플러그인이 정리·저장</label>
+      <p class="hint">켜면 이 앱은 링크만 보내고 바로 닫아도 됩니다. 옵시디언에 'Scrap Inbox' 플러그인을 설치하고 아래 코드를 넣어 주세요. 이때는 아래 API 키가 필요 없습니다.</p>
+      <label>보관함 코드 <span class="row"><input id="s_inboxToken" readonly> <button id="copyToken" class="ghost">복사</button></span></label>
+    </fieldset>
     <label>Claude API 키 <input id="s_apiKey" type="password" autocomplete="off" placeholder="sk-ant-..."></label>
     <p class="hint">이 휴대폰 브라우저 안에만 저장되고, Anthropic 서버로만 보내집니다.</p>
     <label>모델 <input id="s_model"></label>

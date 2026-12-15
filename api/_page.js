@@ -5,10 +5,9 @@ const UA = "Mozilla/5.0 (Linux; Android 14; SM-S928N) AppleWebKit/537.36 (KHTML,
 const pick = (html, re) => (html.match(re) || [])[1] || "";
 export const decode = s => String(s || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").trim();
 
+// 웹앱과 옵시디언 플러그인(PC: app://obsidian.md, 모바일: capacitor://localhost 등)에서 부르므로 모두 허용 (본문 텍스트만 돌려줌)
 export function cors(req, res) {
-  const origin = req.headers.origin || "";
-  if (ALLOW_ORIGINS.includes(origin)) res.setHeader("Access-Control-Allow-Origin", origin);
-  res.setHeader("Vary", "Origin");
+  res.setHeader("Access-Control-Allow-Origin", "*");
 }
 
 export function targetUrl(req) {

@@ -1,0 +1,9 @@
+{
+  "id": "scrap-inbox",
+  "name": "Scrap Inbox",
+  "version": "1.0.0",
+  "minAppVersion": "1.4.0",
+  "description": "휴대폰 '옵시디언 스크랩' 앱이 보관함에 넣은 링크를 가져와 Claude로 요약·정리하고 볼트에 저장합니다.",
+  "author": "tomdigitra",
+  "isDesktopOnly": false
+}
