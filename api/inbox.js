@@ -3,8 +3,14 @@
 // 모든 요청에 보관함 코드(t)가 필요하고, 코드마다 서로 다른 보관함을 씀
 import { createHash } from "node:crypto";
 
-const R_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-const R_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+// 연결할 때 이름 앞에 접두어를 붙였어도 찾도록 끝부분으로 찾음
+const envEnd = (...ends) => {
+  for (const e of ends) if (process.env[e]) return process.env[e];
+  const k = Object.keys(process.env).find(k => ends.some(e => k.endsWith("_" + e)) && !/READ_ONLY/.test(k));
+  return k ? process.env[k] : "";
+};
+const R_URL = envEnd("KV_REST_API_URL", "UPSTASH_REDIS_REST_URL");
+const R_TOKEN = envEnd("KV_REST_API_TOKEN", "UPSTASH_REDIS_REST_TOKEN");
 const KEEP = 60 * 60 * 24 * 30;      // 결과 기록 보관 30일
 const STALE_MS = 10 * 60 * 1000;     // 가져간 뒤 10분 넘게 끝나지 않으면 다시 보관함으로
 
@@ -29,7 +35,7 @@ export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Cache-Control", "no-store");
   if (req.method === "OPTIONS") return res.status(204).end();
-  if (!R_URL || !R_TOKEN) return res.status(200).json({ error: "보관함 저장소(Upstash)가 아직 연결되지 않았습니다." });
+  if (!R_URL || !R_TOKEN) return res.status(200).json({ error: "보관함 저장소(Upstash)가 아직 연결되지 않았습니다.", envNames: Object.keys(process.env).filter(k => /KV|REDIS|UPSTASH/.test(k)), region: process.env.VERCEL_REGION || "", env: process.env.VERCEL_ENV || "" });
 
   const body = typeof req.body === "string" ? parse(req.body) || {} : req.body || {};
   const t = String(req.query.t || body.t || "");
