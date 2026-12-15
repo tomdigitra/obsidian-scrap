@@ -40,8 +40,8 @@ export default async function handler(req, res) {
   const body = typeof req.body === "string" ? parse(req.body) || {} : req.body || {};
   const q = Object.fromEntries(new URL(req.url || "/", "http://x").searchParams);
   Object.assign(q, req.query || {});
-  const t = String(q.t || body.t || "");
-  if (t.length < 16) return res.status(200).json({ error: "보관함 코드가 없거나 너무 짧습니다.", got: Object.keys(q), len: t.length });
+  const t = String(q.t || q.code || body.t || "");
+  if (t.length < 16) return res.status(200).json({ error: "보관함 코드가 없거나 너무 짧습니다." });
   const ns = createHash("sha256").update(t).digest("hex").slice(0, 24);
   const Q = `inbox:${ns}`, P = `proc:${ns}`, S = `status:${ns}`;
   const action = String(q.action || body.action || "");
