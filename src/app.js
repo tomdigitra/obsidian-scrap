@@ -55,6 +55,9 @@ const queue = [];           // 다시 처리할 차례를 기다리는 항목
 const pendingOpen = [];     // 정리가 끝나 옵시디언에 저장할 차례를 기다리는 항목 (자동 저장)
 const MAX_PARALLEL = 2, MAX_TRIES = 4;
 let hiddenAt = 0;
+let visibleSince = Date.now();
+let flushTimer = 0;
+const OPEN_GAP_MS = 4000; // 옵시디언에서 돌아온 뒤 다음 항목을 보내기까지 쉬는 시간 (연달아 보내면 옵시디언이 놓칠 수 있음)
 // 다시 시도하면 될 실패: 연결 끊김(백그라운드 등), 요청이 몰림(429), 서버 혼잡(5xx)
 const isConnErr = e => /connection|network|fetch|load failed|aborted|timed? ?out/i.test(`${e?.name} ${e?.message}`) || e?.constructor?.name === "APIConnectionError";
 const isRetryable = e => isConnErr(e) || e?.status === 429 || e?.status >= 500 || /overloaded|rate.?limit/i.test(e?.message || "");
@@ -123,6 +126,8 @@ function pump() {
 function flushOpen() {
   if (document.hidden || active.size || queue.length) return;
   if (getHistory().some(x => x.status === "saving")) return; // 앞의 저장이 끝날 때까지
+  const wait = OPEN_GAP_MS - (Date.now() - visibleSince);
+  if (wait > 0 && pendingOpen.length) { clearTimeout(flushTimer); flushTimer = setTimeout(flushOpen, wait); return; }
   while (pendingOpen.length) {
     const id = pendingOpen.shift();
     const it = getHistory().find(x => x.id === id);
@@ -133,6 +138,7 @@ function flushOpen() {
 // 화면이 다시 보이면: 멈춘 요청과 실패한 항목을 모두 다시 처리하고, 끝난 항목은 차례로 저장
 function resume() {
   if (document.hidden) { if (!hiddenAt) hiddenAt = Date.now(); return; }
+  visibleSince = Date.now();
   // 백그라운드에 있던 동안 멈춰 버린 요청은 끊고 처음부터 다시
   if (hiddenAt && Date.now() - hiddenAt > 5000) {
     for (const [id, ctl] of [...active]) {
@@ -232,7 +238,7 @@ function render() {
           <button class="del ghost">삭제</button>
         </div>
         ${it.status === "saving" ? `<div class="state"><span class="spin"></span> 옵시디언 여는 중… "옵시디언으로 이동" 확인 창이 뜨면 <b>계속</b>을 눌러 주세요.</div>` : ""}
-        ${it.status === "saved" ? `<div class="state ok">✓ 옵시디언에 저장됨${it.savedAt ? ` (${new Date(it.savedAt).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })})` : ""}</div>` : ""}
+        ${it.status === "saved" ? `<div class="state ok">✓ 옵시디언으로 보냄${it.savedAt ? ` (${new Date(it.savedAt).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })})` : ""}</div>` : ""}
         ${it.saveFailed && it.status === "ready" ? `<div class="state err">✗ 옵시디언이 열리지 않아 저장하지 못했습니다. 버튼을 눌러 다시 저장하세요.</div>` : ""}
         <pre class="pv" hidden>${esc(it.note)}</pre>` : ""}
     </li>`).join("") : `<li class="empty">아직 스크랩한 글이 없습니다.<br>크롬에서 기사를 보다가 <b>공유 → 옵시디언 스크랩</b>을 눌러 보세요.</li>`;
